@@ -32,6 +32,7 @@
           <div class="nav-group-subs" id="nav-storage-subs" hidden>
             <button class="nav-item nav-sub" data-page="tee">边听边存</button>
             <button class="nav-item nav-sub" data-page="dirs">目录设置</button>
+            <button class="nav-item nav-sub" data-page="playlist-downloads">歌单自动下载</button>
           </div>
         </div>
         <div class="nav-group">
@@ -392,6 +393,35 @@
         </div>
       </section>
 
+      <section class="page" id="page-playlist-downloads">
+        <h2>歌单自动下载</h2>
+        <div class="card">
+          <div class="card-title">选择歌单</div>
+          <p class="hint">在飞牛音乐中把在线歌曲加入已启用的歌单，歌曲就会下载到 NAS 曲库。设置只对之后加入的歌曲生效。</p>
+          <div class="playlist-download-toolbar">
+            <label class="field">
+              <span>飞牛音乐账号</span>
+              <select class="input" id="playlist-download-user" disabled>
+                <option value="">请选择账号</option>
+              </select>
+            </label>
+            <button class="btn" id="playlist-download-refresh" type="button">刷新歌单</button>
+          </div>
+          <div id="playlist-download-choices" class="playlist-download-choices" role="group" aria-label="自动下载的歌单" hidden></div>
+          <p class="hint" id="playlist-download-empty" hidden></p>
+          <div class="btn-row">
+            <button class="btn primary" id="playlist-download-save" type="button" disabled>保存设置</button>
+            <span class="hint" id="playlist-download-status" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+        <div class="card">
+          <label class="switch-row">
+            <span>自动启用新建歌单<br><span class="sub">新建后，请在飞牛音乐打开歌单列表，再回这里刷新并勾选。</span></span>
+            <input class="playlist-download-switch" type="checkbox" role="switch" disabled title="待支持识别手动新建歌单后可开启">
+          </label>
+        </div>
+      </section>
+
       <!-- LLM -->
       <section class="page" id="page-llm">
         <h2><span>大模型</span><button class="help-btn" type="button" data-help="llm" aria-label="大模型帮助">?</button></h2>
@@ -516,6 +546,7 @@
       <div class="bottom-sub-menu" id="bottom-storage-menu" role="menu" hidden>
         <button class="bottom-sub-item nav-item" data-page="tee" role="menuitem">边听边存</button>
         <button class="bottom-sub-item nav-item" data-page="dirs" role="menuitem">目录设置</button>
+        <button class="bottom-sub-item nav-item" data-page="playlist-downloads" role="menuitem">歌单自动下载</button>
       </div>
     </div>
     <div class="bottom-nav-group">

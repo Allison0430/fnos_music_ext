@@ -540,3 +540,24 @@ input[type="radio"] { accent-color: var(--accent); margin-top: 4px; }
   .about-donate-note { font-size: 12px; }
   .about-donate-badge { padding: 1px 8px; font-size: 12px; margin-right: 4px; }
 }
+
+.playlist-download-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 16px 0; }
+.playlist-download-toolbar .field { flex: 1; min-width: min(100%, 200px); margin: 0; }
+.playlist-download-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 8px; margin-bottom: 14px; }
+.playlist-download-choices[hidden] { display: none; }
+.playlist-download-choices label {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); cursor: pointer;
+}
+.playlist-download-choices label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.playlist-download-choices label span { overflow-wrap: anywhere; }
+.playlist-download-choices input { width: 17px; height: 17px; margin: 0; flex: none; accent-color: var(--accent); }
+
+input.playlist-download-switch {
+  appearance: none; width: 36px; height: 20px; margin: 0; border-radius: 20px;
+  background: var(--badge-dim-bg); border: 1px solid var(--line); cursor: not-allowed;
+}
+.playlist-download-switch::before {
+  content: ""; display: block; width: 12px; height: 12px; margin: 3px; border-radius: 50%;
+  background: var(--dot-idle);
+}

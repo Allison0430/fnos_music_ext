@@ -342,7 +342,7 @@ function switchPage(page) {
   $$(".page").forEach((el) => el.classList.toggle("active", el.id === "page-" + page));
   $$("[data-page]").forEach((el) => el.classList.toggle("active", el.dataset.page === page));
 
-  const isStorageSub = page === "tee" || page === "dirs";
+  const isStorageSub = ["tee", "dirs", "playlist-downloads"].includes(page);
   const isAdvancedSub = page === "llm" || page === "lx";
 
   const storageTitle = $("#nav-storage-title");
@@ -364,6 +364,7 @@ function switchPage(page) {
     setLlmUsageActive(page === "llm");
   }
 
+  if (page === "playlist-downloads" && !playlistDownloadState.loaded) loadPlaylistDownloads();
   if (page === "about") loadAbout().catch((exc) => { $("#about-logs").textContent = "加载失败：" + exc.message; });
 }
 
@@ -3356,6 +3357,93 @@ $("#organize-confirm-btn").addEventListener("click", startOrganize);
 $("#organize-modal").addEventListener("click", (ev) => {
   if (ev.target === ev.currentTarget) closeOrganizeModal();
 });
+
+const playlistDownloadPath = "/api/maintenance/playlist-downloads";
+const playlistDownloadState = { users: [], loaded: false, pending: false };
+
+function renderPlaylistDownloads() {
+  const account = $("#playlist-download-user");
+  const list = $("#playlist-download-choices");
+  const empty = $("#playlist-download-empty");
+  const playlists = playlistDownloadState.users.find((user) => user.guid === account.value)?.playlists || [];
+  list.replaceChildren(...playlists.map((playlist) => {
+    const row = document.createElement("label");
+    const checkbox = document.createElement("input");
+    const name = document.createElement("span");
+    checkbox.type = "checkbox";
+    checkbox.value = playlist.guid;
+    checkbox.checked = playlist.enabled;
+    name.textContent = playlist.name;
+    row.append(checkbox, name);
+    return row;
+  }));
+  list.hidden = !playlists.length;
+  empty.hidden = !!playlists.length;
+  empty.textContent = account.value
+    ? "还没有同步到歌单。先在飞牛音乐打开歌单列表，再回来刷新。"
+    : "当前没有可用的飞牛音乐账号。";
+  $("#playlist-download-save").disabled = !playlists.length;
+}
+
+function setPlaylistDownloadPending(pending) {
+  playlistDownloadState.pending = pending;
+  $("#playlist-download-refresh").disabled = pending;
+  $("#playlist-download-user").disabled = pending || !playlistDownloadState.users.length;
+  $("#playlist-download-save").disabled = pending || $("#playlist-download-choices").hidden;
+  $("#playlist-download-choices").querySelectorAll("input").forEach((input) => { input.disabled = pending; });
+}
+
+async function loadPlaylistDownloads() {
+  if (playlistDownloadState.pending) return;
+  setPlaylistDownloadPending(true);
+  const status = $("#playlist-download-status");
+  status.textContent = "正在读取歌单…";
+  try {
+    const account = $("#playlist-download-user");
+    const selected = account.value;
+    const result = await api(playlistDownloadPath, undefined, 15000);
+    playlistDownloadState.users = result.users;
+    account.replaceChildren(...result.users.map((user) => new Option(user.name || user.guid, user.guid)));
+    if (result.users.some((user) => user.guid === selected)) account.value = selected;
+    playlistDownloadState.loaded = true;
+    renderPlaylistDownloads();
+    status.textContent = "";
+  } catch (error) {
+    status.textContent = "读取失败：" + error.message;
+  } finally {
+    setPlaylistDownloadPending(false);
+  }
+}
+
+async function savePlaylistDownloads() {
+  if (playlistDownloadState.pending) return;
+  const userGuid = $("#playlist-download-user").value;
+  const selected = [...$("#playlist-download-choices").querySelectorAll("input:checked")].map((input) => input.value);
+  const status = $("#playlist-download-status");
+  setPlaylistDownloadPending(true);
+  status.textContent = "正在保存…";
+  try {
+    const result = await api(playlistDownloadPath, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_guid: userGuid, playlist_guids: selected }),
+    }, 15000);
+    const user = playlistDownloadState.users.find((item) => item.guid === userGuid);
+    user.playlists.forEach((playlist) => { playlist.enabled = result.enabled.includes(playlist.guid); });
+    status.textContent = "已保存，启用 " + result.enabled.length + " 个歌单";
+  } catch (error) {
+    status.textContent = "保存失败：" + error.message;
+  } finally {
+    setPlaylistDownloadPending(false);
+  }
+}
+
+$("#playlist-download-user")?.addEventListener("change", () => {
+  $("#playlist-download-status").textContent = "";
+  renderPlaylistDownloads();
+});
+$("#playlist-download-refresh")?.addEventListener("click", loadPlaylistDownloads);
+$("#playlist-download-save")?.addEventListener("click", savePlaylistDownloads);
 
 /* -------------------------------------------------------------- 启动 */
 (async function boot() {

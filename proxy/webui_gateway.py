@@ -32,6 +32,15 @@ from urllib.parse import parse_qs, unquote
 from pathlib import Path
 
 try:
+    from proxy.maintenance_socket import (
+        PLAYLIST_DOWNLOAD_MAX_BODY, PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH,
+        validate_playlist_download_selection)
+except ImportError:
+    from maintenance_socket import (
+        PLAYLIST_DOWNLOAD_MAX_BODY, PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH,
+        validate_playlist_download_selection)
+
+try:
     import pwd
 except ImportError:  # Development-machine unit tests run on non-Linux hosts.
     pwd = None
@@ -560,14 +569,17 @@ def handle_maintenance(client: socket.socket, head_raw: bytes, method: str, targ
         user_storage_route = method == "GET" and target == USER_STORAGE_PATH
         scan_admin_test_route = method == "POST" and target == SCAN_ADMIN_TEST_PATH
         scan_user_route = method == "POST" and target == SCAN_USER_PATH
+        playlist_download_route = method in ("GET", "POST") and target == PLAYLIST_DOWNLOAD_PATH
+        playlist_tasks_route = method == "GET" and target == PLAYLIST_DOWNLOAD_TASKS_PATH
         if not (cleanup_route or organize_route or users_route or user_storage_route
-                or scan_admin_test_route or scan_user_route):
+                or scan_admin_test_route or scan_user_route or playlist_download_route or playlist_tasks_route):
             client.sendall(_json_response(404, {"ok": False, "error": "未知维护接口"}))
             return
         if "transfer-encoding" in headers:
             raise ValueError("不支持 Transfer-Encoding")
         length = headers.get("content-length", "0")
-        if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > MAINTENANCE_MAX_BODY:
+        max_body = PLAYLIST_DOWNLOAD_MAX_BODY if playlist_download_route else MAINTENANCE_MAX_BODY
+        if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > max_body:
             raise ValueError("Content-Length 无效")
         body = head_raw.split(b"\r\n\r\n", 1)[1][:int(length)]
         deadline = time.monotonic() + CONNECT_TIMEOUT
@@ -600,6 +612,8 @@ def handle_maintenance(client: socket.socket, head_raw: bytes, method: str, targ
                     raise ValueError("用户扫描参数无效")
                 body = json.dumps({"user_guid": user_guid},
                                   ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            elif playlist_download_route:
+                body = json.dumps(validate_playlist_download_selection(req), separators=(",", ":")).encode()
             else:
                 if (not isinstance(req, dict) or
                         set(req) not in (

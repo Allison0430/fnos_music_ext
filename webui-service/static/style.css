@@ -860,3 +860,61 @@ body.is-public-reordering #public-selected .public-selected {
   .pt-toolbar-actions .btn { flex: 1; }
   .pt-sample { max-width: 200px; }
 }
+
+.playlist-download-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 16px 0; }
+.playlist-download-toolbar .field { flex: 1; min-width: min(100%, 200px); margin: 0; }
+.playlist-download-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 8px; margin-bottom: 14px; }
+.playlist-download-choices[hidden] { display: none; }
+.playlist-download-choices label {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); cursor: pointer;
+}
+.playlist-download-choices label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.playlist-download-choices label span { overflow-wrap: anywhere; }
+.playlist-download-choices input { width: 17px; height: 17px; margin: 0; flex: none; accent-color: var(--accent); }
+
+input.playlist-download-switch {
+  appearance: none; width: 36px; height: 20px; margin: 0; border-radius: 20px;
+  background: var(--badge-dim-bg); border: 1px solid var(--line); cursor: not-allowed;
+}
+.playlist-download-switch::before {
+  content: ""; display: block; width: 12px; height: 12px; margin: 3px; border-radius: 50%;
+  background: var(--dot-idle);
+}
+
+.playlist-task-card .card-title { margin-bottom: 8px; }
+.playlist-task-count { font-size: 12px; color: var(--muted); font-weight: 500; }
+.playlist-task-list { list-style: none; margin: 0; padding: 0; }
+.playlist-task-row { padding: 13px 0; border-bottom: 1px solid var(--line); }
+.playlist-task-row:last-child { border-bottom: 0; padding-bottom: 3px; }
+.playlist-task-row-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.playlist-task-row-head > div { min-width: 0; }
+.playlist-task-title { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.playlist-task-byline { margin-top: 2px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.playlist-task-badge {
+  flex: none; padding: 2px 9px; border-radius: 7px; font-size: 12px;
+  background: var(--badge-dim-bg); color: var(--muted);
+}
+.playlist-task-badge.is-downloading, .playlist-task-badge.is-saving { background: var(--accent-soft); color: var(--accent); }
+.playlist-task-badge.is-saved { background: var(--ok-soft); color: var(--ok); }
+.playlist-task-badge.is-failed { color: var(--err); }
+.playlist-task-detail { margin: 5px 0 0; font-variant-numeric: tabular-nums; }
+.playlist-task-progress {
+  display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 12px; align-items: center;
+  margin-top: 7px; color: var(--accent); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums;
+}
+.playlist-task-progress progress {
+  appearance: none; width: 100%; height: 8px; border: 0; border-radius: 10px;
+  overflow: hidden; background: var(--accent-soft); accent-color: var(--accent);
+}
+.playlist-task-progress progress::-webkit-progress-bar { background: var(--accent-soft); }
+.playlist-task-progress progress::-webkit-progress-value { background: var(--accent); border-radius: 10px; }
+.playlist-task-progress progress::-moz-progress-bar { background: var(--accent); border-radius: 10px; }
+
+.playlist-task-pagination {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  margin-top: 14px; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.playlist-task-pagination[hidden] { display: none; }
+
+.playlist-task-search { display: block; max-width: 410px; margin: 0 0 14px; }

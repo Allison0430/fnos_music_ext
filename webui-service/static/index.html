@@ -46,6 +46,8 @@
           <div class="nav-group-subs" id="nav-storage-subs" hidden>
             <button class="nav-item nav-sub" data-page="tee" type="button"><span>边听边存</span></button>
             <button class="nav-item nav-sub" data-page="dirs" type="button"><span>目录设置</span></button>
+            <button class="nav-item nav-sub" data-page="playlist-downloads" type="button"><span>歌单自动下载</span></button>
+            <button class="nav-item nav-sub" data-page="playlist-download-tasks" type="button"><span>下载任务</span></button>
           </div>
         </div>
         <div class="nav-group">
@@ -589,6 +591,64 @@
         </div>
       </section>
 
+      <section class="page" id="page-playlist-downloads">
+        <h2>歌单自动下载</h2>
+        <div class="card">
+          <div class="card-title">选择歌单</div>
+          <p class="hint">在飞牛音乐中把在线歌曲加入已启用的歌单，歌曲就会下载到 NAS 曲库。设置只对之后加入的歌曲生效。</p>
+          <div class="playlist-download-toolbar">
+            <label class="field">
+              <span>飞牛音乐账号</span>
+              <select class="input" id="playlist-download-user" disabled>
+                <option value="">请选择账号</option>
+              </select>
+            </label>
+            <button class="btn" id="playlist-download-refresh" type="button">刷新歌单</button>
+          </div>
+          <div id="playlist-download-choices" class="playlist-download-choices" role="group" aria-label="自动下载的歌单" hidden></div>
+          <p class="hint" id="playlist-download-empty" hidden></p>
+          <div class="btn-row">
+            <button class="btn primary" id="playlist-download-save" type="button" disabled>保存设置</button>
+            <button class="btn" id="open-playlist-download-tasks" type="button">查看下载任务</button>
+            <span class="hint" id="playlist-download-status" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+        <div class="card">
+          <label class="switch-row">
+            <span>自动启用新建歌单<br><span class="sub">新建后，请在飞牛音乐打开歌单列表，再回这里刷新并勾选。</span></span>
+            <input class="playlist-download-switch" type="checkbox" role="switch" disabled title="待支持识别手动新建歌单后可开启">
+          </label>
+        </div>
+      </section>
+
+      <section class="page" id="page-playlist-download-tasks">
+        <div class="page-head">
+          <div>
+            <h2>下载任务</h2>
+            <p class="hint">查看从飞牛音乐歌单触发的 NAS 下载进度和结果。</p>
+          </div>
+          <button class="btn" id="playlist-tasks-refresh" type="button">刷新</button>
+        </div>
+        <input class="input playlist-task-search" id="playlist-tasks-search" type="search"
+               aria-label="搜索下载任务" placeholder="搜索歌名、歌手或歌单">
+        <p class="hint warning" id="playlist-tasks-error" role="status" hidden></p>
+        <div class="card playlist-task-card">
+          <div class="card-title"><span>进行中</span><span id="playlist-tasks-active-count" class="playlist-task-count"></span></div>
+          <p class="hint" id="playlist-tasks-active-empty">正在读取下载任务…</p>
+          <ul id="playlist-tasks-active" class="playlist-task-list" hidden></ul>
+        </div>
+        <div class="card playlist-task-card">
+          <div class="card-title"><span>最近结果</span><span id="playlist-tasks-recent-count" class="playlist-task-count"></span></div>
+          <p class="hint" id="playlist-tasks-recent-empty">正在读取下载任务…</p>
+          <ul id="playlist-tasks-recent" class="playlist-task-list" hidden></ul>
+          <div class="playlist-task-pagination" id="playlist-tasks-pagination" role="group" aria-label="最近结果分页" hidden>
+            <button class="btn small" id="playlist-tasks-prev" type="button" disabled>上一页</button>
+            <span class="muted" id="playlist-tasks-page" aria-live="polite"></span>
+            <button class="btn small" id="playlist-tasks-next" type="button" disabled>下一页</button>
+          </div>
+        </div>
+      </section>
+
       <!-- 高级：大模型 -->
       <section class="page" id="page-llm">
         <div class="page-head">
@@ -731,6 +791,8 @@
       <div class="bottom-sub-menu" id="bottom-storage-menu" role="menu" hidden>
         <button class="bottom-sub-item" data-page="tee" role="menuitem" type="button">边听边存</button>
         <button class="bottom-sub-item" data-page="dirs" role="menuitem" type="button">目录设置</button>
+        <button class="bottom-sub-item" data-page="playlist-downloads" role="menuitem" type="button">歌单自动下载</button>
+        <button class="bottom-sub-item" data-page="playlist-download-tasks" role="menuitem" type="button">下载任务</button>
       </div>
     </div>
     <div class="bottom-nav-group">

@@ -604,6 +604,16 @@ def test_maintenance_real_unix_delegation(tmp_path, monkeypatch, prefix):
                 "GET", prefix + "/api/maintenance/music-users", b""))
             assert data.startswith(b"HTTP/1.1 200")
             assert calls[-1] == ("GET", "/api/maintenance/music-users", {})
+            playlist_path = maintenance.PLAYLIST_DOWNLOAD_PATH
+            selection = {"user_guid": "user-a", "playlist_guids": ["playlist-a"]}
+            data = await asyncio.to_thread(_request, gateway_path, _maintenance_request(
+                path=prefix + playlist_path, body=json.dumps(selection).encode()))
+            assert data.startswith(b"HTTP/1.1 202")
+            assert calls[-1] == ("POST", playlist_path, selection)
+            data = await asyncio.to_thread(_request, gateway_path, _maintenance_request(
+                "GET", prefix + playlist_path, b""))
+            assert data.startswith(b"HTTP/1.1 200")
+            assert calls[-1] == ("GET", playlist_path, {})
         finally:
             await maintenance.stop(server)
     asyncio.run(run())

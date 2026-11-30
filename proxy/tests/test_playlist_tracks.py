@@ -402,3 +402,110 @@ def test_playlist_delete_purges_local_bucket():
         items = _read_plt()
         assert PL1 not in items
         assert [it["guid"] for it in items["pl-official-2"]] == [FAKE_MIGU]
+
+
+def test_auto_download_only_for_confirmed_new_playlist_additions(monkeypatch):
+    playlists = [{"guid": PL1, "name": "粤语"}]
+    app.state.upstream_client = _upstream_authed(
+        lambda request: httpx.Response(200, json={"code": 0, "data": {"list": playlists}})
+    )
+    app.state.musicdl_client = _musicdl_info()
+    monkeypatch.setattr(appmod, "list_music_users", lambda: [{"guid": "user-a", "name": "A"}])
+    monkeypatch.setitem(CONF, "fav_auto_bind", False)
+    scheduled = []
+    monkeypatch.setattr(appmod, "_start_playlist_download", lambda request, guid: scheduled.append(guid))
+    route = appmod.PLAYLIST_DOWNLOAD_PATH
+
+    with TestClient(app) as client:
+        client.get("/music/api/v1/playlist/list").raise_for_status()
+        assert _add_online_track(client, FAKE_KUWO2).json()["code"] == 0
+        assert scheduled == []
+
+        assert client.portal.call(appmod._maintenance_request, "POST", route, {
+            "user_guid": "user-a", "playlist_guids": [PL1],
+        }) == (200, {"ok": True, "enabled": [PL1]})
+
+        playlists[0]["name"] = "粤语经典"
+        playlists.append({"guid": "new-playlist", "name": "中文"})
+        client.get("/music/api/v1/playlist/list").raise_for_status()
+        status, data = client.portal.call(appmod._maintenance_request, "GET", route, {})
+        assert status == 200
+        assert data["users"][0]["playlists"] == [
+            {"guid": PL1, "name": "粤语经典", "enabled": True},
+            {"guid": "new-playlist", "name": "中文", "enabled": False},
+        ]
+
+        _add_online_track(client, FAKE_KUWO1, "temporary-playback-list")
+        _add_online_track(client, FAKE_KUWO1, "new-playlist")
+        _add_online_track(client, FAKE_KUWO2)
+        assert scheduled == []
+
+        assert _add_online_track(client, FAKE_KUWO1).json()["code"] == 0
+        _add_online_track(client, FAKE_KUWO1)
+        assert scheduled == [FAKE_KUWO1]
+
+
+def test_unsaved_online_addition_does_not_start_download(monkeypatch):
+    app.state.upstream_client = _upstream_authed()
+    app.state.musicdl_client = _musicdl_info()
+    appmod._write_playlist_download_state("user-a", {"playlists": {PL1: "粤语"}, "enabled": [PL1]})
+    monkeypatch.setattr(appmod, "save_playlist_tracks", lambda user, items: False)
+    monkeypatch.setattr(appmod, "_start_playlist_download", lambda *args: pytest.fail("unexpected download"))
+
+    with TestClient(app) as client:
+        _add_online_track(client)
+
+
+def test_enabled_playlist_saves_media_to_library_once(tmp_path, monkeypatch):
+    import io
+    import wave
+
+    library = tmp_path / "library"
+    monkeypatch.setitem(CONF, "tee_save_dir", str(library))
+    monkeypatch.setitem(CONF, "cache_dir", str(tmp_path / "cache"))
+    monkeypatch.setitem(CONF, "tee_save_mode", "direct")
+    monkeypatch.setitem(CONF, "tee_save_enabled", False)
+    monkeypatch.setitem(CONF, "fav_auto_bind", False)
+    monkeypatch.setattr(appmod, "_schedule_library_scan", lambda headers: None)
+    monkeypatch.setattr(appmod, "_check_audio_file", lambda path: (True, ""))
+    monkeypatch.setattr(appmod, "_full_fetch_tasks", {})
+    monkeypatch.setattr(appmod, "_full_fetch_failed", {})
+    app.state.upstream_client = _upstream_authed()
+    app.state.musicdl_client = _musicdl_info()
+    appmod._write_playlist_download_state("user-a", {
+        "playlists": {PL1: "粤语", "pl-2": "中文"},
+        "enabled": [PL1, "pl-2"],
+    })
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\0" * 1600)
+    payload = stream.getvalue()
+    downloads = []
+
+    async def open_media(request, guid, range_header, **kwargs):
+        downloads.append(guid)
+
+        async def remaining():
+            yield payload[512:]
+
+        response = httpx.Response(200, headers={"content-length": str(len(payload))})
+        info = {"title": "晴天", "artist": "周杰伦"}
+        return response, None, "wav", info, remaining(), payload[:512]
+
+    async def finish_downloads():
+        import asyncio
+        await asyncio.gather(*appmod._full_fetch_tasks.values())
+
+    monkeypatch.setattr(appmod, "_open_online_stream", open_media)
+    with TestClient(app) as client:
+        _add_online_track(client)
+        client.portal.call(finish_downloads)
+        _add_online_track(client, playlist="pl-2")
+        client.portal.call(finish_downloads)
+
+    assert downloads == [FAKE_KUWO1]
+    saved_files = list(library.glob("*.wav"))
+    assert len(saved_files) == 1
+    with wave.open(str(saved_files[0])) as wav:
+        assert wav.getnframes() == 800

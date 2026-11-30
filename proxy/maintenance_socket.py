@@ -17,6 +17,8 @@ REQUEST_TIMEOUT = 5
 CALLBACK_TIMEOUT = 30
 CLEANUP_PATH = "/api/maintenance/cleanup"
 ORGANIZE_PATH = "/api/maintenance/organize"
+PLAYLIST_DOWNLOAD_PATH = "/api/maintenance/playlist-downloads"
+PLAYLIST_DOWNLOAD_MAX_BODY = 64 * 1024
 FS_CHECK_PATH = "/api/fs-check"
 DIAGNOSTICS_PATH = "/api/diagnostics/status"
 LAYOUTS = frozenset(("flat", "artist", "album", "artist_album"))
@@ -45,6 +47,7 @@ def _route(method: str, path: str) -> bool:
     return ((method == "POST" and path == CLEANUP_PATH)
             or (method == "GET" and path == DIAGNOSTICS_PATH)
             or (method == "GET" and path == "/api/maintenance/music-users")
+            or (method in ("GET", "POST") and path == PLAYLIST_DOWNLOAD_PATH)
             or (method == "GET" and re.fullmatch(CLEANUP_PATH + r"/[0-9a-fA-F]{32}", path) is not None)
             or (method == "POST" and path == ORGANIZE_PATH)
             or (method == "GET" and (path == ORGANIZE_PATH or
@@ -55,6 +58,8 @@ def _route(method: str, path: str) -> bool:
 def _validate_body(method: str, path: str, body):
     if method == "GET":
         return {}
+    if path == PLAYLIST_DOWNLOAD_PATH:
+        return validate_playlist_download_selection(body)
     if path == CLEANUP_PATH:
         if body != {"confirm_beta": True} or type(body.get("confirm_beta")) is not bool:
             raise ValueError("Explicit confirmation required")
@@ -79,6 +84,19 @@ def _validate_body(method: str, path: str, body):
             any(char in root for char in "\r\n\x00")):
         raise ValueError("Invalid organize root")
     return {"confirm_beta": True, "root": root, "layout": body["layout"]}
+
+
+def validate_playlist_download_selection(body) -> dict:
+    if not isinstance(body, dict) or set(body) != {"user_guid", "playlist_guids"}:
+        raise ValueError("请选择音乐账号和歌单")
+    user = body["user_guid"]
+    playlists = body["playlist_guids"]
+    if (not isinstance(user, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", user)
+            or user == "shared" or not isinstance(playlists, list)
+            or any(not isinstance(guid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", guid)
+                   for guid in playlists)):
+        raise ValueError("音乐账号或歌单 ID 无效")
+    return {"user_guid": user, "playlist_guids": list(dict.fromkeys(playlists))}
 
 
 def _recover_stale_socket(path: Path) -> None:
@@ -167,7 +185,8 @@ async def start(loop, callback, path=DEFAULT_SOCKET):
                 if "transfer-encoding" in headers:
                     raise ValueError("Transfer encoding is unsupported")
                 length = headers.get("content-length", "0")
-                if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > MAX_BODY:
+                max_body = PLAYLIST_DOWNLOAD_MAX_BODY if target == PLAYLIST_DOWNLOAD_PATH else MAX_BODY
+                if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > max_body:
                     raise ValueError("Invalid content length")
                 body = await reader.readexactly(int(length))
                 if method == "POST":

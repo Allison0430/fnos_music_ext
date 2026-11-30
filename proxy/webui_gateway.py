@@ -33,6 +33,13 @@ from urllib.parse import unquote
 from pathlib import Path
 
 try:
+    from proxy.maintenance_socket import (
+        PLAYLIST_DOWNLOAD_MAX_BODY, PLAYLIST_DOWNLOAD_PATH, validate_playlist_download_selection)
+except ImportError:
+    from maintenance_socket import (
+        PLAYLIST_DOWNLOAD_MAX_BODY, PLAYLIST_DOWNLOAD_PATH, validate_playlist_download_selection)
+
+try:
     import pwd
 except ImportError:  # Development-machine unit tests run on non-Linux hosts.
     pwd = None
@@ -532,13 +539,15 @@ def handle_maintenance(client: socket.socket, head_raw: bytes, method: str, targ
                            re.fullmatch(ORGANIZE_PATH + r"/[0-9a-fA-F]{32}", target) is not None)))
         # 音乐用户列表只读，走同一条管理员维护通道（GET，无请求体）
         users_route = method == "GET" and target == MAINTENANCE_ROOT + "/music-users"
-        if not (cleanup_route or organize_route or users_route):
+        playlist_download_route = method in ("GET", "POST") and target == PLAYLIST_DOWNLOAD_PATH
+        if not (cleanup_route or organize_route or users_route or playlist_download_route):
             client.sendall(_json_response(404, {"ok": False, "error": "未知维护接口"}))
             return
         if "transfer-encoding" in headers:
             raise ValueError("不支持 Transfer-Encoding")
         length = headers.get("content-length", "0")
-        if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > MAINTENANCE_MAX_BODY:
+        max_body = PLAYLIST_DOWNLOAD_MAX_BODY if playlist_download_route else MAINTENANCE_MAX_BODY
+        if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > max_body:
             raise ValueError("Content-Length 无效")
         body = head_raw.split(b"\r\n\r\n", 1)[1][:int(length)]
         deadline = time.monotonic() + CONNECT_TIMEOUT
@@ -557,6 +566,8 @@ def handle_maintenance(client: socket.socket, head_raw: bytes, method: str, targ
                 if req != {"confirm_beta": True} or type(req.get("confirm_beta")) is not bool:
                     raise ValueError("仅允许 confirm_beta: true 确认字段")
                 body = b'{"confirm_beta":true}'
+            elif playlist_download_route:
+                body = json.dumps(validate_playlist_download_selection(req), separators=(",", ":")).encode()
             else:
                 if (not isinstance(req, dict) or
                         set(req) != {"confirm_beta", "root", "layout"} or

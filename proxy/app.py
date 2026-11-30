@@ -31,6 +31,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from typing import Any, AsyncGenerator, Callable, Coroutine
 from urllib.parse import quote
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -49,6 +50,7 @@ try:
     from . import localrecommend as localrec
     from . import localmatch
     from . import music_compat
+    from .maintenance_socket import PLAYLIST_DOWNLOAD_PATH
     from .organize import target_dir as layout_target_dir, safe_part as safe_layout_part
     from .organize import _ensure_target_dir as ensure_layout_dir
     from .media_url import hostname_for_log, validate_media_url
@@ -67,6 +69,7 @@ except ImportError:  # uvicorn --app-dir proxy
     import localrecommend as localrec
     import localmatch  # type: ignore
     import music_compat  # type: ignore
+    from maintenance_socket import PLAYLIST_DOWNLOAD_PATH
     from organize import target_dir as layout_target_dir, safe_part as safe_layout_part
     from organize import _ensure_target_dir as ensure_layout_dir
     from media_url import hostname_for_log, validate_media_url  # type: ignore
@@ -5314,6 +5317,8 @@ def _fs_check_target(path: str) -> tuple[bool, bool]:
 
 async def _maintenance_request(method: str, path: str, body: dict) -> tuple[int, dict]:
     global _maintenance_task, _organize_task, _last_organize_job
+    if path == PLAYLIST_DOWNLOAD_PATH:
+        return await _manage_playlist_downloads(method, body)
     if method == "GET":
         if path == "/api/diagnostics/status":
             return 200, await _proxy_diagnostic_status()
@@ -7738,12 +7743,12 @@ def _prune_full_fetch_state(now: float) -> None:
             del _full_fetch_failed[g]
 
 
-def _register_background_fetch(request: Request, guid: str, gate_key: str,
+def _register_background_fetch(request: Request, guid: str, gate_key: str | None,
                                direct_target: DirectMediaTarget | None = None) -> bool:
     """后台整轨下载通用注册逻辑，按 gate_key 指定的 CONF 键做门禁。"""
-    if not CONF.get(gate_key) or find_cache_file(guid):
+    if (gate_key is not None and not CONF.get(gate_key)) or find_cache_file(guid):
         return False
-    if guid in _tee_active:
+    if guid in _tee_active and (gate_key is not None or CONF.get("tee_save_enabled")):
         # tee 流式下载同 guid 进行中：不重复下载，tee 转正/切歌续传路径会调度后续动作
         return False
     task = _full_fetch_tasks.get(guid)
@@ -11899,6 +11904,90 @@ def plt_dir() -> str:
     return CONF.get("plt_dir") or os.path.join(_HOME, "playlist_tracks")
 
 
+def _playlist_download_state_path(user_guid: str) -> Path:
+    return Path(plt_dir()) / "autodownload" / (sanitize_user_guid(user_guid) + ".json")
+
+
+def _read_playlist_download_state(user_guid: str) -> dict:
+    try:
+        return json.loads(_playlist_download_state_path(user_guid).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"playlists": {}, "enabled": []}
+
+
+def _write_playlist_download_state(user_guid: str, state: dict) -> None:
+    path = _playlist_download_state_path(user_guid)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
+        temp_path = Path(out.name)
+        try:
+            json.dump(state, out, ensure_ascii=False)
+            out.close()
+            temp_path.replace(path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
+async def _manage_playlist_downloads(method: str, body: dict) -> tuple[int, dict]:
+    try:
+        users = await asyncio.to_thread(list_music_users)
+        async with _PLT_LOCK:
+            if method == "POST":
+                user_guid = body["user_guid"]
+                if not any(user["guid"] == user_guid for user in users):
+                    return 404, {"ok": False, "error": "找不到该飞牛音乐账号"}
+                state = _read_playlist_download_state(user_guid)
+                selected = body["playlist_guids"]
+                if set(selected) - state["playlists"].keys():
+                    return 409, {"ok": False, "error": "歌单列表已变化，请刷新后再保存"}
+                state["enabled"] = selected
+                _write_playlist_download_state(user_guid, state)
+                return 200, {"ok": True, "enabled": selected}
+
+            for user in users:
+                state = _read_playlist_download_state(user["guid"])
+                user["playlists"] = [
+                    {"guid": guid, "name": name, "enabled": guid in state["enabled"]}
+                    for guid, name in state["playlists"].items()
+                ]
+            return 200, {"ok": True, "users": users}
+    except (ValueError, OSError) as exc:
+        logger.warning("Cannot access playlist download settings: %s", type(exc).__name__)
+        return 503, {"ok": False, "error": "无法读取或保存飞牛音乐歌单设置"}
+
+
+async def _observe_official_playlists(user_guid: str, data: object) -> None:
+    if user_guid in ("", "shared") or not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        return
+    rows = data["list"]
+    playlists = {
+        row["guid"]: row["name"] for row in rows
+        if isinstance(row, dict) and isinstance(row.get("guid"), str)
+        and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", row["guid"])
+        and isinstance(row.get("name"), str) and row["name"]
+    }
+    try:
+        async with _PLT_LOCK:
+            state = _read_playlist_download_state(user_guid)
+            # List endpoints can return partial pages or filtered lists. Keep selections
+            # across those responses, and remove IDs on a confirmed official delete.
+            merged = {**state["playlists"], **playlists}
+            if merged != state["playlists"]:
+                state["playlists"] = merged
+                _write_playlist_download_state(user_guid, state)
+    except (ValueError, OSError) as exc:
+        logger.warning("Cannot record official playlists: %s", type(exc).__name__)
+
+
+def _start_playlist_download(request: Request, guid: str) -> None:
+    cached = find_cache_file(guid)
+    if cached:
+        if _is_rolling_cache_stem(cached, guid):
+            _schedule_rolling_promote(guid, copy_incoming_headers(request), cached)
+    else:
+        _register_background_fetch(request, guid, None)
+
+
 def plt_dir_has_data() -> bool:
     """目录里存在任一用户文件才启用读接口拦截路径，否则纯透传（零开销零风险）。"""
     try:
@@ -12033,6 +12122,8 @@ async def playlist_add_track(request: Request):
         snapshots[g] = build_favorite_track_obj(g, await _best_effort_online_info(request, g), created_at=now)
 
     saved = False
+    added = []
+    selected = False
     autobind = bool(CONF.get("fav_auto_bind"))
     # issue #120：加入歌单只有被证实为用户显式保存才允许自动下载/绑定；
     # 判定不可靠（unknown）时只保存歌单内容，绝不批量下载整份列表。
@@ -12061,14 +12152,19 @@ async def playlist_add_track(request: Request):
                     if autobind_intent:
                         entry["bind"] = "pending"
                     bucket.append(entry)
-            save_playlist_tracks(user_guid, items)
-            saved = True
+                    added.append(g)
+            saved = save_playlist_tracks(user_guid, items)
+            if saved and added and is_authed and user_guid not in ("", "shared"):
+                selected = playlist_guid in _read_playlist_download_state(user_guid)["enabled"]
         except Exception as e:
             logger.warning("Error updating playlist tracks for user %s: %s", user_guid, e)
 
     if saved and autobind_intent:
         for g in online:
             _register_fav_autobind(request, g, user_guid, playlist_guid=playlist_guid)
+    if selected:
+        for g in added:
+            _start_playlist_download(request, g)
 
     return JSONResponse(content={"code": 0, "msg": "", "data": None})
 
@@ -12158,7 +12254,7 @@ async def playlist_delete(request: Request):
             body = {}
         playlist_guid = str(body.get("guid") or "").strip() if isinstance(body, dict) else ""
         resolved = resolve_real_guid(playlist_guid)
-        if playlist_guid and not dailyrec.is_recommend_playlist_guid(resolved) and plt_dir_has_data():
+        if playlist_guid and not dailyrec.is_recommend_playlist_guid(resolved) and os.path.isdir(plt_dir()):
             is_authed, user_guid, _ = await _probe_upstream_auth(request, upstream_client)
             if is_authed:
                 async with _PLT_LOCK:
@@ -12166,6 +12262,11 @@ async def playlist_delete(request: Request):
                         items = load_playlist_tracks(user_guid)
                         if items.pop(resolved, None) is not None or items.pop(playlist_guid, None) is not None:
                             save_playlist_tracks(user_guid, items)
+                        if user_guid not in ("", "shared"):
+                            state = _read_playlist_download_state(user_guid)
+                            if state["playlists"].pop(resolved, None) is not None:
+                                state["enabled"] = [g for g in state["enabled"] if g != resolved]
+                                _write_playlist_download_state(user_guid, state)
                     except Exception as e:
                         logger.warning("Error purging playlist tracks for user %s: %s", user_guid, e)
                 # 官方已写入该歌单的绑定登记同步清理，防孤儿转发
@@ -12203,6 +12304,7 @@ async def playlist_list(request: Request):
     is_authed, user_guid, auth_resp = await _probe_upstream_auth(request, upstream_client)
     if not is_authed:
         return auth_resp or JSONResponse(content=envelope, headers=headers)
+    await _observe_official_playlists(user_guid, envelope.get("data"))
 
     kinds = _recommend_injectable_kinds(user_guid)
     # 网易账号歌单：实例级内容（同热门推荐），shared 会话同样可见；

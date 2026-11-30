@@ -2365,6 +2365,20 @@ async def api_maintenance_music_users():
     raise HTTPException(status_code=501, detail="直连模式不支持读取飞牛音乐用户，请在飞牛桌面内打开管理台")
 
 
+@app.get("/api/maintenance/playlist-downloads")
+@app.post("/api/maintenance/playlist-downloads")
+async def api_maintenance_playlist_downloads(request: Request):
+    path = "/api/maintenance/playlist-downloads"
+    try:
+        body = await request.json() if request.method == "POST" else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="歌单设置格式无效") from exc
+    result = await _try_maintenance_socket(request.method, path, body)
+    if result is not None:
+        return result
+    raise HTTPException(status_code=503, detail="歌单设置服务不可用，请从飞牛桌面打开管理台")
+
+
 @app.get("/api/maintenance/organize")
 @app.get("/api/maintenance/organize/{job_id}")
 @app.post("/api/maintenance/organize")

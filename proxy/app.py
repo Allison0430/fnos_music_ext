@@ -5568,12 +5568,20 @@ def _has_readable_download(guid: str, folder: str) -> bool:
         return False
 
 
+def _display_track_match_key(track: dict, title: str) -> tuple[str, frozenset[str]]:
+    names = track.get("artists")
+    names = [_person_name(name) for name in names] if isinstance(names, list) else []
+    artists = "\x1f".join(filter(None, names)) or _person_name(track.get("artist"))
+    return localmatch.title_key(strip_source_tag(title)), localmatch.split_artist_set(artists)
+
+
 def disguise_client_json(obj):
     """Encode online IDs for fnMusic and apply the configured track label."""
     label = CONF["online_track_label"]
     folder = CONF["online_library_dir"]
     pending = []
     wanted = set()
+    official_tracks = []
 
     def encode(value):
         if isinstance(value, dict):
@@ -5584,23 +5592,25 @@ def disguise_client_json(obj):
                     out[key] = f"track_{guid}" if key in ("coverId", "cover_id") else guid
                 else:
                     out[key] = encode(item)
-            guid, title = value.get("guid"), value.get("title")
-            if (isinstance(guid, str) and is_online_guid(guid)
-                    and isinstance(value.get("audioSpec"), dict)
-                    and isinstance(title, str) and title.strip()):
+            guid, title, audio_spec = value.get("guid"), value.get("title"), value.get("audioSpec")
+            if (not isinstance(guid, str) or not isinstance(audio_spec, dict)
+                    or not isinstance(title, str) or not title.strip()):
+                return out
+            if is_online_guid(guid):
                 display_title = strip_source_tag(title, keep_vip=True)
                 same_name = value.get("name") == title
                 out["title"] = display_title
                 if same_name:
                     out["name"] = display_title
                 if display_title and label and not _has_readable_download(guid, folder):
-                    names = value.get("artists")
-                    names = [_person_name(name) for name in names] if isinstance(names, list) else []
-                    artists = "\x1f".join(filter(None, names)) or _person_name(value.get("artist"))
-                    match = (localmatch.title_key(strip_source_tag(display_title)), localmatch.split_artist_set(artists))
+                    match = _display_track_match_key(value, display_title)
                     if all(match):
                         wanted.add(match)
                     pending.append((out, same_name, match))
+            elif label:
+                path = audio_spec.get("path")
+                if isinstance(path, str) and os.path.isabs(path):
+                    official_tracks.append((value, title, path))
             return out
         if isinstance(value, list):
             return [encode(item) for item in value]
@@ -5612,7 +5622,14 @@ def disguise_client_json(obj):
     if pending:
         db_path = str(CONF.get("music_db") or dailyrec.music_db_path())
         accepts_path = (lambda path: _within_dir(path, folder)) if folder else None
-        local = localmatch.readable_library_tracks(db_path, wanted, accepts_path=accepts_path)
+        # A local item returned by the official API is also direct library evidence.
+        local = set()
+        for official, title, path in official_tracks:
+            match = _display_track_match_key(official, title)
+            if (match in wanted and match not in local and (accepts_path is None or accepts_path(path))
+                    and localmatch._readable_audio_file(path)):
+                local.add(match)
+        local.update(localmatch.readable_library_tracks(db_path, wanted - local, accepts_path=accepts_path))
         for track, same_name, match in pending:
             if match not in local:
                 track["title"] = f'{label} {track["title"]}'

@@ -280,6 +280,27 @@ def test_online_label_uses_manually_indexed_audio_without_download_ref(env, monk
     assert appmod.disguise_client_json(tracks)[3]["title"] == "☁️ 夜曲"
 
 
+def test_online_label_uses_readable_official_search_result_in_nested_folder(env, monkeypatch):
+    folder = Path(env["dirs"]["library"])
+    nested = folder / "artist" / "year" / "album"
+    nested.mkdir(parents=True)
+    path = nested / "song.wav"
+    _make_wav(str(path), 1.0)
+    monkeypatch.setitem(CONF, "online_track_label", "☁️")
+    monkeypatch.setitem(CONF, "online_library_dir", str(folder))
+    official = {"guid": "official", "title": "晴天", "artists": [{"name": "周杰伦"}],
+                "audioSpec": {"path": str(path)}}
+    online = {**official, "guid": GUID_KUWO, "title": "[lx] 晴天", "audioSpec": {}}
+    assert appmod.recalled_media_path(GUID_KUWO) is None
+    assert appmod.disguise_client_json([official, online])[1]["title"] == "晴天"
+
+    monkeypatch.setitem(CONF, "online_library_dir", str(folder / "elsewhere"))
+    assert appmod.disguise_client_json([official, online])[1]["title"] == "☁️ 晴天"
+    monkeypatch.setitem(CONF, "online_library_dir", str(folder))
+    path.unlink()
+    assert appmod.disguise_client_json([official, online])[1]["title"] == "☁️ 晴天"
+
+
 def test_daily_recommend_first_play_hits_local_without_online(env):
     """每日推荐 guid 首播即命中本地：无收藏/历史/.ref 依赖，在线请求次数为零。"""
     _, wav_bytes = _seed_library_song(env)

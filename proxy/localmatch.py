@@ -54,22 +54,33 @@ def split_artist_set(value: str) -> frozenset[str]:
     return frozenset(name for name in (title_key(p) for p in parts) if name)
 
 
-_LIBRARY_TRACK_SQL = """
+_LIBRARY_ARTIST_NAMES = """
+    (SELECT GROUP_CONCAT(a.name, char(31))
+       FROM track_artist ta JOIN artist a ON a.id = ta.artist_id
+      WHERE ta.track_id = t.id)
+"""
+_CANDIDATE_SQL = f"""
     SELECT t.id, t.guid, t.title, t.duration_ms,
-           af.path, af.size, af.suffix,
-           al.name AS album,
-           (SELECT GROUP_CONCAT(a.name, char(31))
-              FROM track_artist ta JOIN artist a ON a.id = ta.artist_id
-             WHERE ta.track_id = t.id) AS artist_values
+           af.path, af.size, af.suffix, al.name AS album,
+           {_LIBRARY_ARTIST_NAMES} AS artist_values
       FROM track t
       JOIN audio_file af ON af.id = t.audio_file_id
       LEFT JOIN album al ON al.id = t.album_id
-     WHERE t.is_audio_file_deleted = 0
+     WHERE local_title(t.title) = ?
+       AND t.is_audio_file_deleted = 0
        AND t.is_admin_deleted = 0
+       AND t.is_cue = 0
        AND af.is_physical_file_deleted = 0
 """
-_CANDIDATE_SQL = _LIBRARY_TRACK_SQL + " AND t.is_cue = 0 AND local_title(t.title) = ?"
-
+_DISPLAY_CANDIDATE_SQL = f"""
+    SELECT t.title, {_LIBRARY_ARTIST_NAMES}, af.path
+      FROM track t
+      JOIN audio_file af ON af.id = t.audio_file_id
+     WHERE wanted_title(t.title)
+       AND COALESCE(t.is_audio_file_deleted, 0) = 0
+       AND COALESCE(t.is_admin_deleted, 0) = 0
+       AND COALESCE(af.is_physical_file_deleted, 0) = 0
+"""
 
 def _readable_audio_file(path: str) -> tuple[int, float] | None:
     """文件在盘、非空且可读才可用；返回 (size, mtime) 指纹。"""
@@ -163,9 +174,7 @@ def readable_library_tracks(
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)
         try:
             con.create_function("wanted_title", 1, lambda value: title_key(value) in titles, deterministic=True)
-            for title, artists, path in con.execute(
-                "SELECT title, artist_values, path FROM (" + _LIBRARY_TRACK_SQL + " AND wanted_title(t.title))"
-            ):
+            for title, artists, path in con.execute(_DISPLAY_CANDIDATE_SQL):
                 key = (title_key(title), split_artist_set(artists))
                 if (key in wanted and key not in found and path
                         and (accepts_path is None or accepts_path(path)) and _readable_audio_file(path)):

@@ -368,11 +368,14 @@
                    aria-describedby="online-track-label-hint">
           </label>
           <p id="online-track-label-hint" class="hint">未匹配到可读本地音频的在线歌曲会在歌名前显示这个标记。默认 ☁️，可填写符号或文字，留空隐藏。</p>
-          <label class="field"><span>本地歌曲文件夹</span>
-            <input class="input" id="online-library-dir" type="text" placeholder="留空使用整个飞牛音乐曲库"
-                   aria-describedby="online-library-dir-hint">
-          </label>
-          <button class="btn" id="online-library-dir-pick" type="button" hidden>从 NAS 选择</button>
+          <div class="field">
+            <label for="online-library-dir">本地歌曲文件夹</label>
+            <div class="library-folder-control">
+              <input class="input" id="online-library-dir" type="text" placeholder="留空使用整个飞牛音乐曲库"
+                     aria-describedby="online-library-dir-hint">
+              <button class="btn" id="online-library-dir-pick" type="button" hidden>从 NAS 选择</button>
+            </div>
+          </div>
           <p id="online-library-dir-hint" class="hint">指定文件夹后，仅该目录及子目录里的歌曲参与标记判断。手动放入的歌曲须先在飞牛音乐里扫描入库。</p>
         </div>
         <div class="card">

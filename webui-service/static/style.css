@@ -300,6 +300,17 @@ select.input {
 .field > span b { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
 .field .hint { margin-top: 0; }
 
+.field > label[for="online-library-dir"] { font-weight: 500; }
+.library-folder-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 10px;
+}
+.library-folder-control > .input { flex: 1 1 18rem; min-width: 0; }
+.library-folder-control > .btn { flex: none; white-space: nowrap; }
+
+
 /* 开关：原生 checkbox 升级为胶囊滑块，DOM 与 checked/disabled 语义完全不变 */
 .switch-row {
   display: flex; justify-content: space-between; align-items: center; gap: 14px;

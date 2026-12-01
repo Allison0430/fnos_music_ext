@@ -2869,6 +2869,20 @@ async def api_maintenance_music_users():
     raise HTTPException(status_code=501, detail="直连模式不支持读取飞牛音乐用户，请在飞牛桌面内打开管理台")
 
 
+@app.post("/api/maintenance/sidebar-order")
+async def api_maintenance_sidebar_order(request: Request):
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="侧栏排序参数无效") from None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="侧栏排序参数无效")
+    result = await _try_maintenance_socket("POST", "/api/maintenance/sidebar-order", body)
+    if result is not None:
+        return result
+    raise HTTPException(status_code=501, detail="请在飞牛桌面内打开管理台")
+
+
 @app.get("/api/maintenance/user-storage")
 async def api_maintenance_user_storage():
     """读取各用户有效目录和最近扫描状态。"""

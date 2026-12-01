@@ -151,6 +151,29 @@ code, pre, .update-changelog, .lx-item-url { font-family: var(--font-mono); }
 .nav-item.active .icon { stroke-width: 2; }
 .nav-item.active:hover { background: var(--accent); color: var(--on-accent); }
 
+.sidebar-order-items {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 14px;
+}
+.sidebar-order-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.sidebar-order-item.is-drop-target { border-color: var(--accent); background: var(--accent-soft); }
+.sidebar-order-name { overflow-wrap: anywhere; font-weight: 600; }
+.sidebar-order-visibility { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.sidebar-order-handle { cursor: grab; touch-action: none; color: var(--muted); }
+.sidebar-order-handle:active { cursor: grabbing; }
+
 .nav-group { display: flex; flex-direction: column; gap: 3px; }
 .nav-item > .nav-arrow {
   margin-left: auto; flex: none; width: auto; font-size: 11px; line-height: 1;

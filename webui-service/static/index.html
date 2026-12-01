@@ -331,6 +331,20 @@
             </div>
           </div>
         </div>
+        <div class="card" id="sidebar-order">
+          <div class="card-title">飞牛音乐侧栏排序</div>
+          <div class="btn-row">
+            <select class="input grow" id="sidebar-order-user" aria-label="飞牛音乐用户">
+              <option value="">请选择飞牛音乐用户</option>
+            </select>
+            <button class="btn" type="button" id="sidebar-order-refresh">重新读取</button>
+          </div>
+          <p class="hint" id="sidebar-order-status" role="status">选择用户后，拖动把手或使用上下按钮调整位置。</p>
+          <ol id="sidebar-order-items" class="sidebar-order-items" aria-label="侧栏歌单"></ol>
+          <div class="btn-row" id="sidebar-order-actions" hidden>
+            <button class="btn primary" type="button" id="sidebar-order-save" disabled>保存顺序</button>
+          </div>
+        </div>
       </section>
       <!-- 高级：洛雪播放策略 -->
       <section class="page" id="page-lx">

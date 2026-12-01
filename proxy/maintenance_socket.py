@@ -10,6 +10,14 @@ import socket
 import stat
 from pathlib import Path
 
+try:
+    from .sidebar_order import valid_ids, valid_user
+except ImportError:
+    try:
+        from sidebar_order import valid_ids, valid_user
+    except ImportError:
+        from proxy.sidebar_order import valid_ids, valid_user
+
 DEFAULT_SOCKET = "/run/fnmusic-ext/maintenance.sock"
 MAX_HEADER = 16 * 1024
 MAX_BODY = 4096
@@ -23,6 +31,8 @@ SCAN_USER_PATH = "/api/maintenance/scan-user"
 PLAYLIST_DOWNLOAD_PATH = "/api/maintenance/playlist-downloads"
 PLAYLIST_DOWNLOAD_TASKS_PATH = "/api/maintenance/playlist-download-tasks"
 PLAYLIST_DOWNLOAD_MAX_BODY = 64 * 1024
+SIDEBAR_ORDER_PATH = "/api/maintenance/sidebar-order"
+SIDEBAR_ORDER_MAX_BODY = 1024 * 1024
 FS_CHECK_PATH = "/api/fs-check"
 DIAGNOSTICS_PATH = "/api/diagnostics/status"
 LAYOUTS = frozenset(("flat", "artist", "album", "artist_album"))
@@ -55,6 +65,7 @@ def _route(method: str, path: str) -> bool:
             or (method == "POST" and path == SCAN_ADMIN_TEST_PATH)
             or (method == "POST" and path == SCAN_USER_PATH)
             or (method in ("GET", "POST") and path == PLAYLIST_DOWNLOAD_PATH)
+            or (method == "POST" and path == SIDEBAR_ORDER_PATH)
             or (method == "GET" and path == PLAYLIST_DOWNLOAD_TASKS_PATH)
             or (method == "GET" and re.fullmatch(CLEANUP_PATH + r"/[0-9a-fA-F]{32}", path) is not None)
             or (method == "POST" and path == ORGANIZE_PATH)
@@ -68,6 +79,8 @@ def _validate_body(method: str, path: str, body):
         return {}
     if path == PLAYLIST_DOWNLOAD_PATH:
         return validate_playlist_download_selection(body)
+    if path == SIDEBAR_ORDER_PATH:
+        return validate_sidebar_order(body)
     if path == CLEANUP_PATH:
         if body != {"confirm_beta": True} or type(body.get("confirm_beta")) is not bool:
             raise ValueError("Explicit confirmation required")
@@ -116,6 +129,18 @@ def _validate_body(method: str, path: str, body):
             raise ValueError("Invalid organize user")
         result["user_guid"] = user_guid
     return result
+
+
+def validate_sidebar_order(body) -> dict:
+    if not isinstance(body, dict) or not valid_user(body.get("user_guid")):
+        raise ValueError("请选择飞牛音乐用户")
+    if set(body) == {"user_guid"}:
+        return body
+    if (set(body) != {"user_guid", "revision", "ids", "hidden"}
+            or not isinstance(body["revision"], str) or not re.fullmatch(r"[0-9a-f]{64}", body["revision"])
+            or not valid_ids(body["ids"]) or not valid_ids(body["hidden"])):
+        raise ValueError("侧栏排序参数无效")
+    return body
 
 
 def validate_playlist_download_selection(body) -> dict:
@@ -217,7 +242,8 @@ async def start(loop, callback, path=DEFAULT_SOCKET):
                 if "transfer-encoding" in headers:
                     raise ValueError("Transfer encoding is unsupported")
                 length = headers.get("content-length", "0")
-                max_body = PLAYLIST_DOWNLOAD_MAX_BODY if target == PLAYLIST_DOWNLOAD_PATH else MAX_BODY
+                max_body = {PLAYLIST_DOWNLOAD_PATH: PLAYLIST_DOWNLOAD_MAX_BODY,
+                            SIDEBAR_ORDER_PATH: SIDEBAR_ORDER_MAX_BODY}.get(target, MAX_BODY)
                 if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > max_body:
                     raise ValueError("Invalid content length")
                 body = await reader.readexactly(int(length))

@@ -57,3 +57,4 @@ packaging/fpk/.build/
 .webui_jobs.db
 openspec/
 node_modules/
+/config/sidebar-order/

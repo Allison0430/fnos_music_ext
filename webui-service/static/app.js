@@ -442,6 +442,7 @@ function switchPage(page) {
   }
 
   if (page === "playlist-downloads" && !playlistDownloadState.loaded) loadPlaylistDownloads();
+  if (page === "quality" && !sidebarOrder.usersLoaded) void loadSidebarOrderUsers();
   if (page === "playlist-download-tasks") loadPlaylistDownloadTasks();
   else clearTimeout(playlistTaskRefreshTimer);
   if (page === "about") loadAbout().catch((exc) => { $("#about-logs").textContent = "加载失败：" + exc.message; });
@@ -1430,6 +1431,151 @@ $("#platform-test-disable-all").addEventListener("click", () => {
   renderPlatformTestTable(platformTestJob ? platformTestJob.results : []);
   markDirty("已停用全部平台");
 });
+
+/* -------------------------------------------------------------- 飞牛音乐侧栏排序 */
+const sidebarOrderApi = "/api/maintenance/sidebar-order";
+const sidebarOrder = { usersLoaded: false, sequence: 0, items: [], revision: null, dirty: false, busy: false, drag: null };
+const requestSidebarOrder = body => api(sidebarOrderApi, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+}, 10000);
+
+function renderSidebarOrder() {
+  const box = $("#sidebar-order-items");
+  if (!box) return;
+  const { items, dirty, busy } = sidebarOrder;
+  $("#sidebar-order-user").disabled = busy;
+  $("#sidebar-order-refresh").disabled = busy;
+  $("#sidebar-order-actions").hidden = !items.length;
+  $("#sidebar-order-save").disabled = !dirty || busy;
+  box.innerHTML = items.map((item, index) => `
+    <li class="sidebar-order-item" data-sidebar-index="${index}">
+      <button class="btn icon-btn sidebar-order-handle" type="button" data-sidebar-handle="${index}"
+        aria-label="拖动「${escapeHtml(item.name)}」" ${busy ? "disabled" : ""}>⠿</button>
+      <span class="sidebar-order-name">${escapeHtml(item.name)}</span>
+      <label class="sidebar-order-visibility"><input type="checkbox" data-sidebar-visible="${index}"
+        aria-label="显示「${escapeHtml(item.name)}」" ${item.visible ? "checked" : ""} ${busy ? "disabled" : ""}>显示</label>
+      <button class="btn small" type="button" data-sidebar-up="${index}" aria-label="上移「${escapeHtml(item.name)}」" ${!index || busy ? "disabled" : ""}>↑</button>
+      <button class="btn small" type="button" data-sidebar-down="${index}" aria-label="下移「${escapeHtml(item.name)}」" ${index === items.length - 1 || busy ? "disabled" : ""}>↓</button>
+    </li>`).join("");
+}
+
+function moveSidebarOrder(from, to, focus = "handle") {
+  if (sidebarOrder.busy || from === to || !sidebarOrder.items[to]) return;
+  const [item] = sidebarOrder.items.splice(from, 1);
+  sidebarOrder.items.splice(to, 0, item);
+  sidebarOrder.dirty = true;
+  renderSidebarOrder();
+  const button = $(`[data-sidebar-${focus}="${to}"]`);
+  (button?.disabled ? $(`[data-sidebar-handle="${to}"]`) : button)?.focus();
+}
+
+async function loadSidebarOrderUsers() {
+  const user = $("#sidebar-order-user");
+  if (!user || sidebarOrder.busy) return;
+  sidebarOrder.busy = true;
+  renderSidebarOrder();
+  try {
+    const data = await api("/api/maintenance/music-users");
+    if (!Array.isArray(data.users)) throw new Error("无法读取飞牛音乐用户");
+    const selected = user.value || (data.users.length === 1 ? data.users[0].guid : "");
+    user.innerHTML = '<option value="">请选择飞牛音乐用户</option>' + data.users.map(account =>
+      `<option value="${escapeHtml(account.guid)}">${escapeHtml(account.name || account.guid)}</option>`).join("");
+    user.value = data.users.some(account => account.guid === selected) ? selected : "";
+    sidebarOrder.usersLoaded = true;
+  } catch (error) {
+    $("#sidebar-order-status").textContent = error.message;
+    return;
+  } finally {
+    sidebarOrder.busy = false;
+    renderSidebarOrder();
+  }
+  await loadSidebarOrder();
+}
+
+async function loadSidebarOrder() {
+  const sequence = ++sidebarOrder.sequence;
+  const user = $("#sidebar-order-user").value;
+  const status = $("#sidebar-order-status");
+  Object.assign(sidebarOrder, { items: [], dirty: false, revision: null });
+  renderSidebarOrder();
+  if (!user) {
+    status.textContent = "请选择飞牛音乐用户。";
+    return;
+  }
+  status.textContent = "正在读取侧栏歌单…";
+  try {
+    const data = await requestSidebarOrder({ user_guid: user });
+    if (sequence !== sidebarOrder.sequence) return;
+    Object.assign(sidebarOrder, { items: data.items, revision: data.revision });
+    status.textContent = data.items.length
+      ? "拖动把手或使用上下按钮调整位置。保存后刷新飞牛音乐。"
+      : "请用该账号打开飞牛音乐加载侧栏，再点「重新读取」。";
+  } catch (error) {
+    if (sequence === sidebarOrder.sequence) status.textContent = error.message;
+  }
+  if (sequence === sidebarOrder.sequence) renderSidebarOrder();
+}
+
+async function saveSidebarOrder() {
+  const { items, revision } = sidebarOrder;
+  if (!revision || sidebarOrder.busy || !sidebarOrder.dirty) return;
+  sidebarOrder.busy = true;
+  renderSidebarOrder();
+  const status = $("#sidebar-order-status");
+  try {
+    const data = await requestSidebarOrder({
+      user_guid: $("#sidebar-order-user").value, revision,
+      ids: items.map(item => item.id), hidden: items.filter(item => !item.visible).map(item => item.id),
+    });
+    Object.assign(sidebarOrder, { items: data.items, revision: data.revision, dirty: false });
+    status.textContent = "已保存。刷新飞牛音乐即可查看新顺序。";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    sidebarOrder.busy = false;
+    renderSidebarOrder();
+  }
+}
+
+$("#sidebar-order-user")?.addEventListener("change", loadSidebarOrder);
+$("#sidebar-order-refresh")?.addEventListener("click", loadSidebarOrderUsers);
+$("#sidebar-order-save")?.addEventListener("click", saveSidebarOrder);
+const sidebarOrderBox = $("#sidebar-order-items");
+sidebarOrderBox?.addEventListener("click", event => {
+  const { sidebarUp, sidebarDown } = event.target.dataset;
+  if (sidebarUp !== undefined) moveSidebarOrder(Number(sidebarUp), Number(sidebarUp) - 1, "up");
+  if (sidebarDown !== undefined) moveSidebarOrder(Number(sidebarDown), Number(sidebarDown) + 1, "down");
+});
+sidebarOrderBox?.addEventListener("change", event => {
+  const item = sidebarOrder.items[event.target.dataset.sidebarVisible];
+  if (!item || sidebarOrder.busy) return;
+  item.visible = event.target.checked;
+  sidebarOrder.dirty = true;
+  $("#sidebar-order-save").disabled = false;
+});
+sidebarOrderBox?.addEventListener("pointerdown", event => {
+  const handle = event.target.closest("[data-sidebar-handle]");
+  if (!handle || event.button !== 0 || sidebarOrder.busy) return;
+  handle.setPointerCapture(event.pointerId);
+  sidebarOrder.drag = { pointer: event.pointerId, from: Number(handle.dataset.sidebarHandle) };
+});
+sidebarOrderBox?.addEventListener("pointermove", event => {
+  if (sidebarOrder.drag?.pointer !== event.pointerId) return;
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-sidebar-index]");
+  sidebarOrderBox.querySelector(".is-drop-target")?.classList.remove("is-drop-target");
+  if (row && sidebarOrderBox.contains(row)) row.classList.add("is-drop-target");
+});
+function finishSidebarDrag(event) {
+  const drag = sidebarOrder.drag;
+  if (!drag || drag.pointer !== event.pointerId) return;
+  sidebarOrder.drag = null;
+  const row = sidebarOrderBox.querySelector(".is-drop-target");
+  row?.classList.remove("is-drop-target");
+  if (row && event.type === "pointerup") moveSidebarOrder(drag.from, Number(row.dataset.sidebarIndex));
+}
+sidebarOrderBox?.addEventListener("pointerup", finishSidebarDrag);
+sidebarOrderBox?.addEventListener("pointercancel", finishSidebarDrag);
+sidebarOrderBox?.addEventListener("lostpointercapture", finishSidebarDrag);
 
 /* -------------------------------------------------------------- 公共歌单 */
 const PUBLIC_PROVIDER_OPTIONS = [

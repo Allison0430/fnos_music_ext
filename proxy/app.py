@@ -61,7 +61,7 @@ try:
     from . import localmatch
     from . import artist_identity
     from . import music_compat
-    from .maintenance_socket import PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH
+    from .maintenance_socket import PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH, SIDEBAR_ORDER_PATH
     from .organize import target_dir as layout_target_dir, safe_part as safe_layout_part
     from .userstorage import (
         effective_user_root, merge_user_map, parse_user_map, user_ref_name,
@@ -71,6 +71,7 @@ try:
     from .media_url import hostname_for_log, validate_media_url
     from . import nmplaylists as nmpl
     from . import publicplaylists as pubpl
+    from . import sidebar_order
     from . import playlistsearch
     from . import transcode as tc
     from . import quality_policy as qp
@@ -88,7 +89,7 @@ except ImportError:  # uvicorn --app-dir proxy
     import localmatch  # type: ignore
     import artist_identity  # type: ignore
     import music_compat  # type: ignore
-    from maintenance_socket import PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH
+    from maintenance_socket import PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH, SIDEBAR_ORDER_PATH
     from organize import target_dir as layout_target_dir, safe_part as safe_layout_part
     from userstorage import (  # type: ignore
         effective_user_root, merge_user_map, parse_user_map, user_ref_name,
@@ -98,6 +99,7 @@ except ImportError:  # uvicorn --app-dir proxy
     from media_url import hostname_for_log, validate_media_url  # type: ignore
     import nmplaylists as nmpl  # type: ignore
     import publicplaylists as pubpl  # type: ignore
+    import sidebar_order  # type: ignore
     import playlistsearch  # type: ignore
     import transcode as tc  # type: ignore
     import quality_policy as qp  # type: ignore
@@ -6037,6 +6039,8 @@ async def _maintenance_scan_user(user_guid: str) -> tuple[int, dict]:
 
 async def _maintenance_request(method: str, path: str, body: dict) -> tuple[int, dict]:
     global _maintenance_task, _organize_task, _last_organize_job
+    if method == "POST" and path == SIDEBAR_ORDER_PATH:
+        return sidebar_order.manage(_HOME, body)
     if path == PLAYLIST_DOWNLOAD_PATH:
         return await _manage_playlist_downloads(method, body)
     if method == "GET" and path == PLAYLIST_DOWNLOAD_TASKS_PATH:
@@ -13838,6 +13842,10 @@ async def playlist_list(request: Request):
     public_on = bool(CONF.get("public_playlists_enabled"))
     if not kinds and not nm_on and not public_on:
         # 两个推荐开关全关（或 shared 会话无任何可注入类型）且账号歌单关闭：不注入
+        data = envelope.get("data")
+        if isinstance(data, dict) and isinstance(data.get("list"), list):
+            sidebar_order.apply_sidebar_order(data, _HOME, user_guid, dailyrec.online_playlist_kind,
+                                              complete=type(data.get("total")) is not int or data["total"] <= len(data["list"]))
         return JSONResponse(content=envelope, headers=headers)
 
     data = envelope.get("data")
@@ -13845,6 +13853,7 @@ async def playlist_list(request: Request):
         data = {"list": [], "total": 0}
         envelope["data"] = data
     official = data.get("list")
+    complete = isinstance(official, list) and (type(data.get("total")) is not int or data["total"] <= len(official))
     if not isinstance(official, list):
         official = []
         data["list"] = official
@@ -13905,6 +13914,7 @@ async def playlist_list(request: Request):
     data["list"] = recs + public_cards + nm_cards + official
     total = data.get("total")
     data["total"] = (total if isinstance(total, int) else len(official)) + len(recs) + len(public_cards) + len(nm_cards)
+    sidebar_order.apply_sidebar_order(data, _HOME, user_guid, dailyrec.online_playlist_kind, complete=complete)
     response = JSONResponse(content=envelope, headers=headers)
     if consumed_liked is not None:
         _mark_liked_response_fetched(user_guid, consumed_liked)

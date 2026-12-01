@@ -377,6 +377,44 @@ def test_strip_source_tag_precise(monkeypatch):
     assert strip_source_tag("") == ""
 
 
+def test_configured_online_label_updates_responses_without_changing_metadata(tmp_path, monkeypatch):
+    from proxy.app import apply_env_hot_reload, disguise_client_json, remember_media_path
+
+    guid = "online:migu:cloud-test"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setitem(CONF, "cache_dir", str(cache))
+    monkeypatch.setitem(CONF, "online_track_label", "☁️")
+    monkeypatch.delenv("FNMUSIC_ONLINE_TRACK_LABEL", raising=False)
+    env = tmp_path / ".env"
+    title = "[dl] [VIP] 晴天"
+    track = {"guid": guid, "title": title, "name": title, "audioSpec": {}}
+    local = {**track, "guid": "official", "title": "本地曲目"}
+    assert disguise_client_json([track, local])[0]["title"] == "☁️ [VIP] 晴天"
+    assert disguise_client_json(local) == local
+
+    cached = cache / "track.mp3"
+    cached.write_bytes(b"cached")
+    remember_media_path(guid, str(cached))
+    env.write_text("FNMUSIC_ONLINE_TRACK_LABEL='🌐 在线'\n", encoding="utf-8")
+    assert "online_track_label" in apply_env_hot_reload(str(env))
+    displayed = disguise_client_json(track)
+    assert displayed["title"] == displayed["name"] == "🌐 在线 [VIP] 晴天"
+    assert strip_source_tag("🌐 在线 是歌名的一部分") == "🌐 在线 是歌名的一部分"
+    assert track["title"] == title
+
+    saved = tmp_path / "saved.mp3"
+    saved.write_bytes(b"saved")
+    remember_media_path(guid, str(saved))
+    assert disguise_client_json(track)["title"] == "[VIP] 晴天"
+    saved.unlink()
+    assert disguise_client_json(track)["title"] == "🌐 在线 [VIP] 晴天"
+
+    env.write_text("FNMUSIC_ONLINE_TRACK_LABEL=''\n", encoding="utf-8")
+    assert "online_track_label" in apply_env_hot_reload(str(env))
+    assert disguise_client_json(track)["title"] == "[VIP] 晴天"
+
+
 def test_build_online_track_mark_source_only_title():
     item = {
         "id": "netease:123",
@@ -445,7 +483,7 @@ def test_search_merge_marks_online_not_local():
         lst = resp.json()["data"]["list"]
     titles = [it["title"] for it in lst]
     assert titles[0] == "夜曲"
-    assert "[dl] 晴天" in titles
+    assert "☁️ 晴天" in titles
     # 同名本地条目存在时在线去重（按干净标题），不会出现带标记的重复
     assert titles.count("晴天") == 0
 
@@ -465,7 +503,7 @@ def test_script_name_refresh_uses_readonly_source_query():
     assert seen == ["true"], "搜索标签的状态读取不能修改脚本顺序"
 
 
-def test_search_merge_lx_script_platform_and_fallback(monkeypatch):
+def test_search_merge_lx_uses_cloud_with_or_without_platform(monkeypatch):
     monkeypatch.setitem(CONF, "musicdl_enabled", False)
     monkeypatch.setitem(CONF, "lx_enabled", True)
     _set_lx_source(monkeypatch, "", [
@@ -505,10 +543,9 @@ def test_search_merge_lx_script_platform_and_fallback(monkeypatch):
     with TestClient(app) as client:
         resp = client.get("/music/api/v1/search/track?keyword=晴天")
         titles = [it["title"] for it in resp.json()["data"]["list"]]
-        # 平台已知且唯一归属星海源 → [星海源-kg]
-        assert titles == ["[星海源-kg] 晴天"]
+        assert titles == ["☁️ 晴天"]
 
-        # 平台未知 + 无备注：清缓存重搜 → [lx] 兜底
+        # 平台未知的曲目也显示相同的标记。
         def lx_handler_unknown(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/api/v1/source":
                 return httpx.Response(404)
@@ -532,7 +569,7 @@ def test_search_merge_lx_script_platform_and_fallback(monkeypatch):
         monkeypatch.setitem(CONF, "lx_source_list", "[]")
         resp = client.get("/music/api/v1/search/track?keyword=晴天")
         titles = [it["title"] for it in resp.json()["data"]["list"]]
-        assert titles == ["[lx] 夜曲"]
+        assert titles == ["☁️ 夜曲"]
 
 
 @pytest.mark.parametrize("refresh_after_display", [False, True])
@@ -598,7 +635,7 @@ def test_event_report_strips_source_tag(tmp_path, monkeypatch, refresh_after_dis
 
 
 @pytest.mark.parametrize("warm_cache", [False, True])
-def test_slow_descriptor_preserves_aggregate_and_refreshes_cached_labels(monkeypatch, warm_cache):
+def test_slow_descriptor_preserves_aggregate_and_refreshes_cache(monkeypatch, warm_cache):
     monkeypatch.setitem(CONF, "lx_enabled", True)
     monkeypatch.setitem(CONF, "search_timeout", 0.05)
     monkeypatch.setitem(CONF, "search_deep_page", False)
@@ -649,9 +686,8 @@ def test_slow_descriptor_preserves_aggregate_and_refreshes_cached_labels(monkeyp
                 assert entry["partial"] is False
                 assert not entry.get("abandoned")
                 assert all("lx_script" not in item for item in entry["items"])
-                expected_lx = "[旧脚本-kg] 晴天" if warm_cache else "[lx-kg] 晴天"
                 assert response.status_code == 200
-                assert expected_lx in [item["title"] for item in response.json()["data"]["list"]]
+                assert {item["title"] for item in response.json()["data"]["list"]} == {"☁️ 晴天", "☁️ 夜曲"}
 
                 # Repeated requests/scheduling while the descriptor is blocked are single-flight.
                 repeat_items = await pa._lx_search_request(lx, "晴天", 30, None, "")
@@ -666,11 +702,11 @@ def test_slow_descriptor_preserves_aggregate_and_refreshes_cached_labels(monkeyp
                 assert pa._LX_SCRIPT_MAP_TASK is None
                 assert _LX_SCRIPT_MAP_CACHE["by_platform"]["kg"] == "实际脚本"
 
-                # Same cached search, no reaggregation: only its display label changes.
+                # The cached search and cloud labels survive descriptor refresh.
                 count = len(search_calls)
                 response = await api.get("/music/api/v1/search/track?keyword=晴天")
                 titles = [item["title"] for item in response.json()["data"]["list"]]
-                assert set(titles) == {"[实际脚本-kg] 晴天", "[dl] 夜曲"}
+                assert set(titles) == {"☁️ 晴天", "☁️ 夜曲"}
                 assert len(search_calls) == count
                 assert all("lx_script" not in item for item in entry["items"])
                 pa._schedule_lx_script_map_refresh(lx)

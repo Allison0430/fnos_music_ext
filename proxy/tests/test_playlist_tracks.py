@@ -275,7 +275,7 @@ def test_playlist_track_list_merge_shape():
         online_guids = [resolve_real_guid(g) for g in guids[2:]]
         assert set(online_guids) == {FAKE_KUWO1, FAKE_MIGU}
         online = next(it for it in body["data"]["list"][2:] if resolve_real_guid(it["guid"]) == FAKE_KUWO1)
-        assert online["title"] == "晴天"
+        assert online["title"] == "☁️ 晴天"
         assert online["artists"][0]["name"] == "周杰伦"
         assert online["album"]["name"] == "叶惠美"
         assert online["audioSpec"]["format"] == "mp3"

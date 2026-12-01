@@ -662,7 +662,7 @@ def test_lyric_list_from_lxmusic():
         assert resp2.status_code == 200
         track = resp2.json()["data"]["track"]
         assert track["guid"] == fake_official_guid("online:lx:kg:ABCDEF1234567890")
-        assert track["title"] == "晴天"
+        assert track["title"] == "☁️ 晴天"
         assert track["audioSpec"]["format"] == "flac"
 
 

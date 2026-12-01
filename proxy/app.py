@@ -207,6 +207,9 @@ def _initial_musicdl_official_search() -> bool:
         env, env_file_exists=file_ok or "FNMUSIC_MUSICDL_ENABLED" in os.environ)
 
 
+_DEFAULT_ONLINE_TRACK_LABEL = "☁️"
+
+
 CONF = {
     "musicdl_url": os.environ.get("FNMUSIC_MUSICDL_URL", "http://127.0.0.1:8768"),
     "netease_url": os.environ.get("FNMUSIC_NETEASE_URL") or os.environ.get("FNMUSIC_MUSICBOX_URL", "http://127.0.0.1:8770"),
@@ -237,6 +240,7 @@ CONF = {
     "netease_quality": os.environ.get("FNMUSIC_NETEASE_QUALITY", "lossless"),
     "netease_search_limit": int(os.environ.get("FNMUSIC_NETEASE_SEARCH_LIMIT", "50")),
     "upstream_sock": os.environ.get("FNMUSIC_UPSTREAM_SOCK", "/var/run/trim_music_upstream.socket"),
+    "online_track_label": os.environ.get("FNMUSIC_ONLINE_TRACK_LABEL", _DEFAULT_ONLINE_TRACK_LABEL).strip(),
     "online_limit": int(os.environ.get("FNMUSIC_ONLINE_LIMIT", "30")),
     "search_list_path": os.environ.get("FNMUSIC_SEARCH_LIST_PATH", "data.list"),
     # 空串同样回退默认：WebUI 允许把该键清空（恢复默认），热重载也走这条回退
@@ -686,6 +690,7 @@ _ENV_WATCH_KEYS: dict[str, tuple[str, str]] = {
     "FNMUSIC_SEARCH_DEEP_PAGE": ("search_deep_page", "bool"),
     "FNMUSIC_SEARCH_DEEP_MAX_PAGES": ("search_deep_max_pages", "deep_pages"),
     "FNMUSIC_WEB_SEARCH_RESULT_LIMIT": ("web_search_result_limit", "web_search_limit"),
+    "FNMUSIC_ONLINE_TRACK_LABEL": ("online_track_label", "str"),
     "FNMUSIC_PLAY_QUALITY": ("play_quality", "play_quality"),
     "FNMUSIC_DOWNLOAD_QUALITY": ("download_quality", "download_quality"),
     "FNMUSIC_QUALITY_MODE": ("quality_mode", "quality_mode"),
@@ -1843,15 +1848,17 @@ def source_display_prefix(src: str, item: dict | None = None) -> str:
     return ""
 
 
-def strip_source_tag(title: str) -> str:
+def strip_source_tag(title: str, *, keep_vip: bool = False) -> str:
     """剥离来源/VIP 标记前缀。仅精确匹配已知标记（含 [脚本名-平台] 全部变体与
     列表里全部洛雪备注名），不用泛化正则，避免误伤本身以方括号开头的歌名。
 
     有界循环剥离（最多 3 层）：[VIP] 与来源标记可叠加（如 "[music box] [VIP] x"），
-    业务命名前必须剥净。"""
+    业务命名前必须剥净。展示时可保留独立的 VIP 标记。"""
     t = str(title or "")
     candidates = [_SOURCE_TAG_NETEASE, _SOURCE_TAG_MUSICDL, _SOURCE_TAG_LX_FALLBACK,
-                  _SOURCE_TAG_VIP, *_LX_DISPLAY_TAGS]
+                  f"{_DEFAULT_ONLINE_TRACK_LABEL} ", "[音源] ", *_LX_DISPLAY_TAGS]
+    if not keep_vip:
+        candidates.append(_SOURCE_TAG_VIP)
     script_parts = {"lx", *_LX_SCRIPT_MAP_CACHE["by_platform"].values()}
     for entry in _lx_source_entries():
         name = str(entry.get("name") or "").strip()
@@ -5550,10 +5557,24 @@ def resolve_real_guid(candidate: str) -> str:
     return candidate
 
 
+def _online_track_display_title(guid: str, title: str) -> str:
+    title = strip_source_tag(title, keep_vip=True)
+    label = CONF["online_track_label"]
+    if not title or not label:
+        return title
+    try:
+        path = recalled_media_path(guid)
+        if path and not _within_dir(path, CONF["cache_dir"]) and localmatch._readable_audio_file(path):
+            return title
+    except (OSError, ValueError):
+        pass
+    return f"{label} {title}"
+
+
 def disguise_client_json(obj):
     """递归把客户端可见数据里的 online: 前缀 id 全部替换为官方 32-hex 形态。
 
-    所有下发出口（搜索/元数据/歌词/收藏/历史/每日推荐曲目）统一伪装；
+    下发在线曲目时附加可配置的展示标记，同时统一伪装各出口的 ID；
     入口（extract_guid/create/delete/event）经 resolve_real_guid 反解回真实 guid。
     coverId 按官方惯例带 track_ 前缀；字符串内嵌的 guid（如 audioSpec.path）
     一并替换。纯内存变换，不落盘、不触碰官方库，restore 后自然消失。
@@ -5568,6 +5589,14 @@ def disguise_client_json(obj):
                     out[k] = fake_official_guid(v)
             else:
                 out[k] = disguise_client_json(v)
+        guid = obj.get("guid")
+        title = obj.get("title")
+        if (isinstance(guid, str) and is_online_guid(guid)
+                and isinstance(obj.get("audioSpec"), dict)
+                and isinstance(title, str) and title.strip()):
+            out["title"] = _online_track_display_title(guid, title)
+            if obj.get("name") == title:
+                out["name"] = out["title"]
         return out
     if isinstance(obj, list):
         return [disguise_client_json(x) for x in obj]
@@ -16508,6 +16537,66 @@ async def search_album(request: Request, subpath: str = ""):
     return JSONResponse(content=disguise_client_json(envelope), headers=headers)
 
 
+# Recover missing history metadata from exact track IDs in the same user's playlists.
+def _playlist_history_missing(value: Any) -> bool:
+    return str(value or "").strip().casefold() in {
+        "", "未知曲目", "未知歌曲", "未知歌手", "未知艺术家", "未知专辑", "unknown",
+        "unknown track", "unknown artist",
+    }
+
+
+def _playlist_history_metadata(user_guid: str, wanted: set[str]) -> dict[str, dict]:
+    candidates = {}
+    if not wanted:
+        return candidates
+    for bucket in load_playlist_tracks(user_guid).values():
+        for item in bucket:
+            if not isinstance(item, dict):
+                continue
+            guid = item.get("guid")
+            if not isinstance(guid, str) or guid not in wanted:
+                continue
+            snap = item.get("track")
+            if not isinstance(snap, dict):
+                continue
+            title, artist, album = _tag_fields(snap)
+            fields = {
+                "title": strip_source_tag(title),
+                "artist": artist,
+                "album": album,
+                "duration_s": _snapshot_to_info(snap).get("duration_s"),
+            }
+            choices = candidates.setdefault(guid, {})
+            for field, value in fields.items():
+                if field == "duration_s":
+                    valid = type(value) in (int, float) and 0 < value < math.inf
+                else:
+                    valid = not _playlist_history_missing(value)
+                if valid:
+                    choices.setdefault(field, set()).add(value)
+    return {
+        guid: {field: next(iter(values)) for field, values in choices.items() if len(values) == 1}
+        for guid, choices in candidates.items()
+    }
+
+
+def _fill_playlist_history_metadata(snapshot: dict, fields: dict) -> bool:
+    missing = ("title", "artist")
+    if not any(_playlist_history_missing(snapshot.get(key)) for key in missing):
+        return False
+    repaired = False
+    for key in missing:
+        if key in fields and _playlist_history_missing(snapshot.get(key)):
+            snapshot[key] = fields[key]
+            repaired = True
+    if repaired:
+        if "album" in fields and _playlist_history_missing(snapshot.get("album")):
+            snapshot["album"] = fields["album"]
+        if "duration_s" in fields and not snapshot.get("duration_s"):
+            snapshot["duration_s"] = fields["duration_s"]
+    return repaired
+
+
 @app.post("/music/api/v1/event/report")
 async def event_report(request: Request):
     upstream_client = get_upstream_client(request.app)
@@ -16537,6 +16626,7 @@ async def event_report(request: Request):
         is_authed, user_guid, auth_resp = await _probe_upstream_auth(request, upstream_client)
         if is_authed:
             async with _HISTORY_LOCK:
+                playlist_metadata = None
                 for guid, payload in online_plays:
                     info = stub_online_info(guid)
                     title = str(info.get("title") or "").strip()
@@ -16554,7 +16644,10 @@ async def event_report(request: Request):
                             "album": payload.get("album"),
                             "albumName": payload.get("albumName"),
                         })
-                        # 客户端上报的是搜索列表里带来源标记的显示名，入库前剥离
+                        # 客户端上报的显示名可能带自定义标记，写历史前剥离。
+                        label = CONF["online_track_label"]
+                        if label:
+                            p_title = p_title.removeprefix(f"{label} ")
                         p_title = strip_source_tag(p_title)
                         title = p_title or title
                         artist = p_artist or artist
@@ -16604,6 +16697,12 @@ async def event_report(request: Request):
                         snapshot["album"] = album
                     if duration_s:
                         snapshot["duration_s"] = duration_s
+                    if any(_playlist_history_missing(snapshot.get(key)) for key in ("title", "artist")):
+                        if playlist_metadata is None:
+                            playlist_metadata = _playlist_history_metadata(
+                                user_guid, {track_id for track_id, _ in online_plays},
+                            )
+                        _fill_playlist_history_metadata(snapshot, playlist_metadata.get(guid, {}))
                     dailyrec.record_online_play(user_guid, guid, snapshot)
         elif auth_resp is not None and not other_events:
             return auth_resp
@@ -16657,6 +16756,23 @@ async def play_history_list(request: Request):
 
     async with _HISTORY_LOCK:
         online_items = dailyrec.load_online_play_history(user_guid)
+        missing = []
+        for item in online_items:
+            guid = item.get("guid")
+            snapshot = item.get("track")
+            snapshot = snapshot if isinstance(snapshot, dict) else {}
+            if (isinstance(guid, str) and is_online_guid(guid)
+                    and any(_playlist_history_missing(snapshot.get(key)) for key in ("title", "artist"))):
+                missing.append((guid, item, snapshot))
+        if missing:
+            metadata = _playlist_history_metadata(user_guid, {guid for guid, _, _ in missing})
+            changed = False
+            for guid, item, snapshot in missing:
+                if _fill_playlist_history_metadata(snapshot, metadata.get(guid, {})):
+                    item["track"] = snapshot
+                    changed = True
+            if changed:
+                dailyrec.save_online_play_history(user_guid, online_items)
     fav_set = await _online_favorite_set_for_user(user_guid)
     template = official_track_template(official)
     online_tracks = []

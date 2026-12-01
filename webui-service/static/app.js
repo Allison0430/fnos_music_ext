@@ -812,6 +812,9 @@ function applyConfigToForm() {
   const webLimitEl = $("#search-web-limit");
   webLimitEl.disabled = !configSchema.FNMUSIC_WEB_SEARCH_RESULT_LIMIT;
   webLimitEl.value = v.FNMUSIC_WEB_SEARCH_RESULT_LIMIT || "50";
+  const onlineLabelEl = $("#online-track-label");
+  onlineLabelEl.disabled = !configSchema.FNMUSIC_ONLINE_TRACK_LABEL;
+  onlineLabelEl.value = v.FNMUSIC_ONLINE_TRACK_LABEL ?? "☁️";
   $("#netease-my-playlists").checked = v.FNMUSIC_NETEASE_MY_PLAYLISTS === "true";
   $("#netease-playlist-resident").checked = v.FNMUSIC_NETEASE_PLAYLIST_RESIDENT === "true";
   $("#lx-url").value = "";
@@ -912,6 +915,8 @@ function collectConfig() {
     FNMUSIC_SEARCH_DEEP_MAX_PAGES: parseInt($("#search-deep-max").value || "10", 10) || 10,
     ...(configSchema.FNMUSIC_WEB_SEARCH_RESULT_LIMIT
       ? { FNMUSIC_WEB_SEARCH_RESULT_LIMIT: webSearchLimitNumber() } : {}),
+    ...(configSchema.FNMUSIC_ONLINE_TRACK_LABEL
+      ? { FNMUSIC_ONLINE_TRACK_LABEL: $("#online-track-label").value.trim() } : {}),
     FNMUSIC_NETEASE_MY_PLAYLISTS: $("#netease-my-playlists").checked,
     FNMUSIC_NETEASE_PLAYLIST_RESIDENT: $("#netease-playlist-resident").checked,
     LX_SOURCE_LIST: JSON.stringify(lxSourceList),
@@ -3699,7 +3704,7 @@ DIR_FIELDS.forEach(bindDirField);
 })();
 
 /* -------------------------------------------------------------- 表单脏标记 */
-["#tee-max", "#llm-base", "#llm-key", "#llm-model", "#liked-refresh-hours", "#liked-size", "#search-timeout", "#search-deep-max", "#search-web-limit", "#bind-timeout", "#handoff-max", "#scan-path", "#lx-resolver-timeout", "#lx-url-timeout", "#lx-probe-timeout"].forEach((sel) =>
+["#tee-max", "#llm-base", "#llm-key", "#llm-model", "#liked-refresh-hours", "#liked-size", "#search-timeout", "#search-deep-max", "#search-web-limit", "#online-track-label", "#bind-timeout", "#handoff-max", "#scan-path", "#lx-resolver-timeout", "#lx-url-timeout", "#lx-probe-timeout"].forEach((sel) =>
   $(sel).addEventListener("input", () => markDirty()));
 ["#llm-liked", "#llm-daily"].forEach((sel) => $(sel).addEventListener("change", () => {
   updateLlmLikedSettings();

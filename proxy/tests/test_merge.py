@@ -189,8 +189,8 @@ def test_search_track_merge_success(caplog):
         # 在线条目合并追加且格式正确
         assert items[1]["guid"] == fake_official_guid("online:netease:228908")
         # 在线条目歌名带来源标记（仅显示），其余字段干净
-        assert items[1]["title"] == "[music box] 晴天"
-        assert items[1]["name"] == "[music box] 晴天"
+        assert items[1]["title"] == "☁️ 晴天"
+        assert items[1]["name"] == "☁️ 晴天"
         assert items[1]["artist"] == "周杰伦"
         assert items[1]["albumName"] == "叶惠美" and items[1]["album"]["name"] == "叶惠美"
         assert items[1]["duration_ms"] == 269000
@@ -554,7 +554,7 @@ def test_search_track_deduplication(caplog):
         assert len(items) == 2
         assert items[0]["guid"] == "local:101"
         assert items[1]["guid"] == fake_official_guid("online:netease:228909")
-        assert items[1]["title"] == "[music box] 晴天 (Live)"
+        assert items[1]["title"] == "☁️ 晴天 (Live)"
     assert any("search_finished" in record.getMessage() and "online_page=1" in record.getMessage()
                for record in caplog.records)
 
@@ -869,7 +869,7 @@ def test_online_lyrics_and_metadata():
         assert resp2.status_code == 200
         rj2 = resp2.json()
         assert rj2["code"] == 0
-        assert rj2["data"]["title"] == "晴天"
+        assert rj2["data"]["title"] == "☁️ 晴天"
         assert rj2["data"]["artist"] == "周杰伦"
         assert rj2["data"]["duration_ms"] == 269000
         assert rj2["data"]["audioSpec"]["format"] == "mp3"
@@ -1095,7 +1095,7 @@ def test_search_track_late_wait_first_source_completed(monkeypatch):
         assert items[0]["title"] == "晴天"
         # 率先返回的 musicdl 被并入
         assert items[1]["guid"] == fake_official_guid("online:kuwo:first_win")
-        assert items[1]["title"] == "[dl] 晴天 (Live)"
+        assert items[1]["title"] == "☁️ 晴天 (Live)"
         assert items[1]["artist"] == "刘瑞琦"
 
 
@@ -1709,7 +1709,7 @@ def test_favorite_track_list_merge():
         
         online_item = items[1]
         assert online_item["guid"] == fake_official_guid("online:migu:600908")
-        assert online_item["title"] == "稻香"
+        assert online_item["title"] == "☁️ 稻香"
         assert online_item["duration"] == 223000
         assert online_item["isFavorite"] is True
         assert online_item["isCue"] is False

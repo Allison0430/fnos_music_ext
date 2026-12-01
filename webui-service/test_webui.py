@@ -385,6 +385,21 @@ def test_web_search_result_limit_defaults_saves_and_rejects(env_file):
     assert "FNMUSIC_WEB_SEARCH_RESULT_LIMIT='80'" in env_file.read_text(encoding="utf-8")
 
 
+def test_online_track_label_default_custom_and_hidden_roundtrip(env_file):
+    key = "FNMUSIC_ONLINE_TRACK_LABEL"
+    with authed_client() as client:
+        assert client.get("/api/config").json()["values"][key] == "☁️"
+        for raw, normalized in (("  🌐 在线  ", "🌐 在线"), ("", "")):
+            saved = client.put("/api/config", json={"values": {key: raw}})
+            assert saved.status_code == 200
+            assert key in saved.json()["changed"]
+            assert client.get("/api/config").json()["values"][key] == normalized
+        before = env_file.read_bytes()
+        for invalid in ("a\nb", "a\x00b", "云" * 25, None):
+            assert client.put("/api/config", json={"values": {key: invalid}}).status_code == 400
+        assert env_file.read_bytes() == before
+
+
 def test_search_probe_is_ignored_while_valid_settings_save_atomically(env_file):
     before = env_file.read_bytes()
     with authed_client() as client:

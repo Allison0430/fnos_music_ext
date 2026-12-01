@@ -3266,6 +3266,22 @@ test("Web 搜索结果数量：旧后端缺 schema 时禁用且不提交未知�
   assert.ok(!("FNMUSIC_WEB_SEARCH_RESULT_LIMIT" in cfg));
 });
 
+test("在线歌曲标记：保存空值、回填空值、编辑时显示保存栏", async () => {
+  reset();
+  enqueue("/app/fnmusic-ext/api/config", {
+    values: { FNMUSIC_ONLINE_TRACK_LABEL: "" },
+    schema: { FNMUSIC_ONLINE_TRACK_LABEL: {} },
+  });
+  await global.loadConfig();
+  const field = els.get("#online-track-label");
+  assert.strictEqual(field.value, "");
+  assert.strictEqual(global.collectConfig().FNMUSIC_ONLINE_TRACK_LABEL, "");
+  field.value = " 🌐 在线 ";
+  field.dispatch("input");
+  assert.strictEqual(els.get("#save-bar").classList.contains("show"), true);
+  assert.strictEqual(global.collectConfig().FNMUSIC_ONLINE_TRACK_LABEL, "🌐 在线");
+});
+
 test("HTML：搜索设置含 Web 搜索结果数量输入与问号说明", () => {
   const html = fs.readFileSync(path.join(__dirname, "static", "index.html"), "utf8");
   const field = /<input class="input" id="search-web-limit" type="number" min="1" max="200" step="1"/;

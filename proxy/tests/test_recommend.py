@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from proxy import recommend as dailyrec
 from proxy.app import CONF, _DAILY_TASKS, _SEARCH_CACHE, app, _conf_log_value, fake_official_guid
-from proxy.app import resolve_real_guid, save_online_favorites
+from proxy.app import resolve_real_guid, save_online_favorites, save_playlist_tracks
 
 
 @pytest.fixture(autouse=True)
@@ -317,6 +317,45 @@ def test_play_history_merges_online(tmp_path, monkeypatch):
         assert fake_official_guid("online:migu:99") in guids
         assert "local-track-1" in guids
         assert body["data"]["total"] == 2
+
+
+def test_play_history_recovers_exact_same_user_playlist_metadata(tmp_path, monkeypatch):
+    monkeypatch.setitem(CONF, "plt_dir", str(tmp_path / "playlists"))
+    monkeypatch.setitem(CONF, "online_track_label", "🌐 在线")
+    played, historic, unrelated = ("online:migu:11", "online:migu:22", "online:migu:33")
+    save_playlist_tracks("user-rec-1", {"p1": [
+        {"guid": played, "track": {"title": "☁️ 听过", "artist": "歌手", "duration": 120000}},
+        {"guid": historic, "track": {"title": "历史曲目", "artist": "另一个歌手", "album": {"name": "专辑"}}},
+    ]})
+    save_playlist_tracks("other-user", {"p2": [
+        {"guid": historic, "track": {"title": "另一用户的标题", "artist": "其他"}},
+        {"guid": unrelated, "track": {"title": "另一用户的曲目", "artist": "其他"}},
+    ]})
+    dailyrec.record_online_play("user-rec-1", historic, {"title": "未知曲目", "artist": ""})
+    dailyrec.record_online_play("user-rec-1", unrelated, {"title": "未知曲目", "artist": ""})
+    app.state.upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(_auth_user()), base_url="http://unix")
+
+    with TestClient(app) as client:
+        response = client.post("/music/api/v1/event/report", json={"events": [{
+            "eventType": "track_play", "payload": {"trackGUID": played, "artist": "已有歌手"},
+        }, {
+            "eventType": "track_play",
+            "payload": {"trackGUID": "online:migu:44", "title": "🌐 在线 已上报", "artist": "歌手"},
+        }]})
+        assert response.json()["code"] == 0
+        history = client.get("/music/api/v1/play-history/list").json()["data"]["list"]
+
+    tracks = {entry["guid"]: entry["track"] for entry in dailyrec.load_online_play_history("user-rec-1")}
+    assert tracks["online:migu:44"]["title"] == "已上报"
+    assert tracks[played]["title"] == "听过"
+    assert tracks[played]["artist"] == "已有歌手"
+    assert tracks[played]["duration_s"] == 120
+    assert tracks[historic]["title"] == "历史曲目"
+    assert tracks[historic]["album"] == "专辑"
+    assert tracks[unrelated]["title"] == "未知曲目"
+    row = next(track for track in history if track["guid"] == fake_official_guid(historic))
+    assert row["title"] == "🌐 在线 历史曲目"
+    assert row["artists"][0]["name"] == "另一个歌手"
 
 
 def test_play_history_delete_online_and_official(tmp_path, monkeypatch):

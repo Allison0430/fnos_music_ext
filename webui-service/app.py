@@ -255,6 +255,7 @@ SCHEMA: dict[str, dict] = {
     "FNMUSIC_SEARCH_DEEP_PAGE": {"kind": "bool", "default": "true", "group": "search", "reload": "hot", "label": "搜索深分页"},
     "FNMUSIC_SEARCH_DEEP_MAX_PAGES": {"kind": "int", "default": "10", "min": 1, "max": 50, "group": "search", "reload": "hot", "label": "深分页页数上限"},
     "FNMUSIC_WEB_SEARCH_RESULT_LIMIT": {"kind": "int", "default": "50", "min": 1, "max": 200, "strict": True, "group": "search", "reload": "hot", "label": "Web 搜索结果数量"},
+    "FNMUSIC_ONLINE_TRACK_LABEL": {"kind": "str", "default": "☁️", "group": "search", "reload": "hot", "label": "在线歌曲标记"},
     "FNMUSIC_NETEASE_MY_PLAYLISTS": {"kind": "bool", "default": "false", "group": "source", "reload": "hot", "label": "网易账号歌单"},
     "FNMUSIC_NETEASE_PLAYLIST_RESIDENT": {"kind": "bool", "default": "false", "group": "source", "reload": "hot", "label": "网易云歌单常驻"},
 }
@@ -1096,6 +1097,13 @@ def _normalize_lx_source_order(raw) -> str:
 
 
 def _normalize_value(key: str, raw) -> str:
+    if key == "FNMUSIC_ONLINE_TRACK_LABEL":
+        if not isinstance(raw, str) or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", raw):
+            raise ValueError("在线歌曲标记须为单行文字或符号")
+        label = raw.strip()
+        if len(label) > 24:
+            raise ValueError("在线歌曲标记最多 24 个字符")
+        return label
     if key == "LX_SOURCE_LIST":
         return _normalize_lx_source_list(raw)
     if key == "FNMUSIC_LX_SOURCE_ORDER":

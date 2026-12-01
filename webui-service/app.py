@@ -256,6 +256,7 @@ SCHEMA: dict[str, dict] = {
     "FNMUSIC_SEARCH_DEEP_MAX_PAGES": {"kind": "int", "default": "10", "min": 1, "max": 50, "group": "search", "reload": "hot", "label": "深分页页数上限"},
     "FNMUSIC_WEB_SEARCH_RESULT_LIMIT": {"kind": "int", "default": "50", "min": 1, "max": 200, "strict": True, "group": "search", "reload": "hot", "label": "Web 搜索结果数量"},
     "FNMUSIC_ONLINE_TRACK_LABEL": {"kind": "str", "default": "☁️", "group": "search", "reload": "hot", "label": "在线歌曲标记"},
+    "FNMUSIC_ONLINE_LIBRARY_DIR": {"kind": "dir", "default": "", "group": "search", "reload": "hot", "label": "本地歌曲文件夹"},
     "FNMUSIC_NETEASE_MY_PLAYLISTS": {"kind": "bool", "default": "false", "group": "source", "reload": "hot", "label": "网易账号歌单"},
     "FNMUSIC_NETEASE_PLAYLIST_RESIDENT": {"kind": "bool", "default": "false", "group": "source", "reload": "hot", "label": "网易云歌单常驻"},
 }

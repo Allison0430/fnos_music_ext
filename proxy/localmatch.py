@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from collections.abc import Callable
 
 logger = logging.getLogger("fnmusic_proxy.localmatch")
 
@@ -147,6 +148,7 @@ def resolve_in_library(db_path: str, title: str, artist: str, album: str = "") -
 
 def readable_library_tracks(
     db_path: str, wanted: set[tuple[str, frozenset[str]]],
+    *, accepts_path: Callable[[str], bool] | None = None,
 ) -> set[tuple[str, frozenset[str]]]:
     """Find readable library matches for a response in one read-only scan.
 
@@ -165,7 +167,8 @@ def readable_library_tracks(
                 "SELECT title, artist_values, path FROM (" + _LIBRARY_TRACK_SQL + " AND wanted_title(t.title))"
             ):
                 key = (title_key(title), split_artist_set(artists))
-                if key in wanted and key not in found and _readable_audio_file(path or ""):
+                if (key in wanted and key not in found and path
+                        and (accepts_path is None or accepts_path(path)) and _readable_audio_file(path)):
                     found.add(key)
         finally:
             con.close()

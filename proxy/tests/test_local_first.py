@@ -15,6 +15,8 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
+from pathlib import Path
 import time
 import wave
 
@@ -258,6 +260,20 @@ def test_online_label_uses_manually_indexed_audio_without_download_ref(env, monk
     ]
     assert [track["name"] for track in displayed] == [track["title"] for track in displayed]
     assert tracks[0]["title"] == "[lx] [VIP] 晴天"
+
+    monkeypatch.delenv("FNMUSIC_ONLINE_LIBRARY_DIR", raising=False)
+    monkeypatch.setitem(CONF, "online_library_dir", "")
+    envfile = Path(env["dirs"]["cache"]) / "label-config.env"
+    with tempfile.TemporaryDirectory(dir=env["dirs"]["library"]) as other:
+        envfile.write_text(f"FNMUSIC_ONLINE_LIBRARY_DIR='{other}'\n", encoding="utf-8")
+        assert "online_library_dir" in appmod.apply_env_hot_reload(str(envfile))
+        assert appmod.disguise_client_json(tracks)[0]["title"] == "☁️ [VIP] 晴天"
+        appmod.remember_media_path(tracks[0]["guid"], path)
+        assert appmod.disguise_client_json(tracks)[0]["title"] == "☁️ [VIP] 晴天"
+        os.unlink(appmod.media_ref_path(tracks[0]["guid"]))
+    envfile.write_text(f"FNMUSIC_ONLINE_LIBRARY_DIR='{os.path.dirname(env['dirs']['library'])}'\n", encoding="utf-8")
+    assert "online_library_dir" in appmod.apply_env_hot_reload(str(envfile))
+    assert appmod.disguise_client_json(tracks)[0]["title"] == "[VIP] 晴天"
 
     os.unlink(path)
     assert appmod.disguise_client_json(tracks)[0]["title"] == "☁️ [VIP] 晴天"

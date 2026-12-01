@@ -241,6 +241,7 @@ CONF = {
     "netease_search_limit": int(os.environ.get("FNMUSIC_NETEASE_SEARCH_LIMIT", "50")),
     "upstream_sock": os.environ.get("FNMUSIC_UPSTREAM_SOCK", "/var/run/trim_music_upstream.socket"),
     "online_track_label": os.environ.get("FNMUSIC_ONLINE_TRACK_LABEL", _DEFAULT_ONLINE_TRACK_LABEL).strip(),
+    "online_library_dir": os.environ.get("FNMUSIC_ONLINE_LIBRARY_DIR", "").strip(),
     "online_limit": int(os.environ.get("FNMUSIC_ONLINE_LIMIT", "30")),
     "search_list_path": os.environ.get("FNMUSIC_SEARCH_LIST_PATH", "data.list"),
     # 空串同样回退默认：WebUI 允许把该键清空（恢复默认），热重载也走这条回退
@@ -691,6 +692,7 @@ _ENV_WATCH_KEYS: dict[str, tuple[str, str]] = {
     "FNMUSIC_SEARCH_DEEP_MAX_PAGES": ("search_deep_max_pages", "deep_pages"),
     "FNMUSIC_WEB_SEARCH_RESULT_LIMIT": ("web_search_result_limit", "web_search_limit"),
     "FNMUSIC_ONLINE_TRACK_LABEL": ("online_track_label", "str"),
+    "FNMUSIC_ONLINE_LIBRARY_DIR": ("online_library_dir", "str"),
     "FNMUSIC_PLAY_QUALITY": ("play_quality", "play_quality"),
     "FNMUSIC_DOWNLOAD_QUALITY": ("download_quality", "download_quality"),
     "FNMUSIC_QUALITY_MODE": ("quality_mode", "quality_mode"),
@@ -5557,10 +5559,11 @@ def resolve_real_guid(candidate: str) -> str:
     return candidate
 
 
-def _has_readable_download(guid: str) -> bool:
+def _has_readable_download(guid: str, folder: str) -> bool:
     try:
         path = recalled_media_path(guid)
-        return bool(path and not _within_dir(path, CONF["cache_dir"]) and localmatch._readable_audio_file(path))
+        return bool(path and not _within_dir(path, CONF["cache_dir"])
+                    and (not folder or _within_dir(path, folder)) and localmatch._readable_audio_file(path))
     except (OSError, ValueError):
         return False
 
@@ -5568,6 +5571,7 @@ def _has_readable_download(guid: str) -> bool:
 def disguise_client_json(obj):
     """Encode online IDs for fnMusic and apply the configured track label."""
     label = CONF["online_track_label"]
+    folder = CONF["online_library_dir"]
     pending = []
     wanted = set()
 
@@ -5589,7 +5593,7 @@ def disguise_client_json(obj):
                 out["title"] = display_title
                 if same_name:
                     out["name"] = display_title
-                if display_title and label and not _has_readable_download(guid):
+                if display_title and label and not _has_readable_download(guid, folder):
                     names = value.get("artists")
                     names = [_person_name(name) for name in names] if isinstance(names, list) else []
                     artists = "\x1f".join(filter(None, names)) or _person_name(value.get("artist"))
@@ -5607,7 +5611,8 @@ def disguise_client_json(obj):
     result = encode(obj)
     if pending:
         db_path = str(CONF.get("music_db") or dailyrec.music_db_path())
-        local = localmatch.readable_library_tracks(db_path, wanted)
+        accepts_path = (lambda path: _within_dir(path, folder)) if folder else None
+        local = localmatch.readable_library_tracks(db_path, wanted, accepts_path=accepts_path)
         for track, same_name, match in pending:
             if match not in local:
                 track["title"] = f'{label} {track["title"]}'

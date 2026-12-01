@@ -3282,6 +3282,22 @@ test("在线歌曲标记：保存空值、回填空值、编辑时显示保存�
   assert.strictEqual(global.collectConfig().FNMUSIC_ONLINE_TRACK_LABEL, "🌐 在线");
 });
 
+test("本地歌曲文件夹回填与清空保存", async () => {
+  reset();
+  enqueue("/app/fnmusic-ext/api/config", {
+    values: { FNMUSIC_ONLINE_LIBRARY_DIR: "/vol1/1000/音乐" },
+    schema: { FNMUSIC_ONLINE_LIBRARY_DIR: {} },
+  });
+  await global.loadConfig();
+  const field = els.get("#online-library-dir");
+  assert.strictEqual(field.value, "/vol1/1000/音乐");
+  assert.strictEqual(global.collectConfig().FNMUSIC_ONLINE_LIBRARY_DIR, "/vol1/1000/音乐");
+  field.value = "";
+  field.dispatch("input");
+  assert.strictEqual(els.get("#save-bar").classList.contains("show"), true);
+  assert.strictEqual(global.collectConfig().FNMUSIC_ONLINE_LIBRARY_DIR, "");
+});
+
 test("HTML：搜索设置含 Web 搜索结果数量输入与问号说明", () => {
   const html = fs.readFileSync(path.join(__dirname, "static", "index.html"), "utf8");
   const field = /<input class="input" id="search-web-limit" type="number" min="1" max="200" step="1"/;

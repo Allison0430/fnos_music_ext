@@ -815,6 +815,10 @@ function applyConfigToForm() {
   const onlineLabelEl = $("#online-track-label");
   onlineLabelEl.disabled = !configSchema.FNMUSIC_ONLINE_TRACK_LABEL;
   onlineLabelEl.value = v.FNMUSIC_ONLINE_TRACK_LABEL ?? "☁️";
+  const onlineLibraryEl = $("#online-library-dir");
+  onlineLibraryEl.disabled = !configSchema.FNMUSIC_ONLINE_LIBRARY_DIR;
+  $("#online-library-dir-pick").disabled = onlineLibraryEl.disabled;
+  onlineLibraryEl.value = v.FNMUSIC_ONLINE_LIBRARY_DIR ?? "";
   $("#netease-my-playlists").checked = v.FNMUSIC_NETEASE_MY_PLAYLISTS === "true";
   $("#netease-playlist-resident").checked = v.FNMUSIC_NETEASE_PLAYLIST_RESIDENT === "true";
   $("#lx-url").value = "";
@@ -917,6 +921,8 @@ function collectConfig() {
       ? { FNMUSIC_WEB_SEARCH_RESULT_LIMIT: webSearchLimitNumber() } : {}),
     ...(configSchema.FNMUSIC_ONLINE_TRACK_LABEL
       ? { FNMUSIC_ONLINE_TRACK_LABEL: $("#online-track-label").value.trim() } : {}),
+    ...(configSchema.FNMUSIC_ONLINE_LIBRARY_DIR
+      ? { FNMUSIC_ONLINE_LIBRARY_DIR: $("#online-library-dir").value.trim() } : {}),
     FNMUSIC_NETEASE_MY_PLAYLISTS: $("#netease-my-playlists").checked,
     FNMUSIC_NETEASE_PLAYLIST_RESIDENT: $("#netease-playlist-resident").checked,
     LX_SOURCE_LIST: JSON.stringify(lxSourceList),
@@ -3652,6 +3658,28 @@ async function authorizeDir(path) {
   } catch (_) { /* 忽略 */ }
 }
 
+async function pickNasDirectory(label) {
+  const sdk = await loadTrimSdk();
+  if (!sdk) {
+    toast("当前环境不支持 NAS 目录选择，请直接粘贴路径", "fail");
+    return "";
+  }
+  try {
+    const result = await sdk.pickUserFile({
+      directory: true,
+      title: "选择" + label,
+      okText: "选择",
+      sidebarGroup: ["myFiles", "otherShare", "favorites"],
+    });
+    const path = result?.data?.[0] || "";
+    if (path) _authorizedDirs.add(path);
+    return path;
+  } catch (exc) {
+    toast("NAS 目录选择失败：" + exc.message, "fail");
+    return "";
+  }
+}
+
 function bindDirField(field) {
   const input = $(field.input);
   let timer = null;
@@ -3669,26 +3697,19 @@ function bindDirField(field) {
   };
   input.addEventListener("input", schedule);
   $(field.pick).addEventListener("click", async () => {
-    const sdk = await loadTrimSdk();
-    if (!sdk) { toast("当前环境不支持 NAS 目录选择（直连 8774 时请直接粘贴路径）", "fail"); return; }
-    try {
-      const result = await sdk.pickUserFile({
-        directory: true, // 目录授权只支持单选（官方文档：multiple 也会按单目录处理）
-        title: "选择" + field.label,
-        okText: "选择",
-        sidebarGroup: ["myFiles", "otherShare", "favorites"],
-      });
-      const paths = (result && result.data) || [];
-      if (!paths.length) return;
-      input.value = paths[0];
-      _authorizedDirs.add(paths[0]); // 选择器选中即完成授权
-      schedule();
-    } catch (exc) {
-      toast("NAS 目录选择失败：" + exc.message, "fail");
-    }
+    const path = await pickNasDirectory(field.label);
+    if (!path) return;
+    input.value = path;
+    schedule();
   });
 }
 DIR_FIELDS.forEach(bindDirField);
+$("#online-library-dir-pick").addEventListener("click", async () => {
+  const path = await pickNasDirectory("本地歌曲文件夹");
+  if (!path) return;
+  $("#online-library-dir").value = path;
+  markDirty();
+});
 
 (async function detectNasPicker() {
   // 桌面网关路径下才尝试加载 SDK；探测失败（直连 8774）保持隐藏
@@ -3698,13 +3719,14 @@ DIR_FIELDS.forEach(bindDirField);
     const sdk = await loadTrimSdk();
     if (sdk) {
       $("#lx-pick").hidden = false;
+      $("#online-library-dir-pick").hidden = false;
       DIR_FIELDS.forEach((f) => { $(f.pick).hidden = false; });
     }
   }
 })();
 
 /* -------------------------------------------------------------- 表单脏标记 */
-["#tee-max", "#llm-base", "#llm-key", "#llm-model", "#liked-refresh-hours", "#liked-size", "#search-timeout", "#search-deep-max", "#search-web-limit", "#online-track-label", "#bind-timeout", "#handoff-max", "#scan-path", "#lx-resolver-timeout", "#lx-url-timeout", "#lx-probe-timeout"].forEach((sel) =>
+["#tee-max", "#llm-base", "#llm-key", "#llm-model", "#liked-refresh-hours", "#liked-size", "#search-timeout", "#search-deep-max", "#search-web-limit", "#online-track-label", "#online-library-dir", "#bind-timeout", "#handoff-max", "#scan-path", "#lx-resolver-timeout", "#lx-url-timeout", "#lx-probe-timeout"].forEach((sel) =>
   $(sel).addEventListener("input", () => markDirty()));
 ["#llm-liked", "#llm-daily"].forEach((sel) => $(sel).addEventListener("change", () => {
   updateLlmLikedSettings();

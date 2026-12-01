@@ -400,6 +400,18 @@ def test_online_track_label_default_custom_and_hidden_roundtrip(env_file):
         assert env_file.read_bytes() == before
 
 
+def test_online_library_folder_validates_and_roundtrips(env_file):
+    key = "FNMUSIC_ONLINE_LIBRARY_DIR"
+    with authed_client() as client:
+        assert client.get("/api/config").json()["values"][key] == ""
+        for raw, normalized in (("/vol1/1000/音乐//", "/vol1/1000/音乐"), ("", "")):
+            saved = client.put("/api/config", json={"values": {key: raw}})
+            assert saved.status_code == 200
+            assert client.get("/api/config").json()["values"][key] == normalized
+        for invalid in ("relative/music", "/vol1/../vol2", "/"):
+            assert client.put("/api/config", json={"values": {key: invalid}}).status_code == 400
+
+
 def test_search_probe_is_ignored_while_valid_settings_save_atomically(env_file):
     before = env_file.read_bytes()
     with authed_client() as client:

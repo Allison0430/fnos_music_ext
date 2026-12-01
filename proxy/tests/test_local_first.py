@@ -231,6 +231,39 @@ def _write_recommend_cache(env, guid, title="晴天", artist="周杰伦", album=
 
 # === 播放链路：本地命中 ===
 
+def test_online_label_uses_manually_indexed_audio_without_download_ref(env, monkeypatch):
+    monkeypatch.setitem(CONF, "online_track_label", "☁️")
+    path = os.path.join(env["dirs"]["library"], "manual.wav")
+    audio = _make_wav(path, 1.0)
+    _make_db(CONF["music_db"], [
+        {"id": 1, "title": "晴天", "artists": ["周杰伦", "合唱歌手"], "path": path, "size": len(audio)},
+        {"id": 2, "title": "夜曲", "artists": ["周杰伦"], "path": path, "size": len(audio), "is_cue": 1},
+        {"id": 3, "title": "稻香", "artists": ["周杰伦"], "path": path, "size": len(audio), "is_admin_deleted": 1},
+    ])
+    tracks = [
+        {"guid": f"online:kuwo:{idx}", "title": title, "name": title,
+         "artists": [{"name": name} for name in artists], "audioSpec": {}}
+        for idx, (title, artists) in enumerate([
+            ("[lx] [VIP] 晴天", ["合唱歌手", "周杰伦"]),
+            ("晴天", ["周杰伦"]),
+            ("晴天 (Live)", ["周杰伦", "合唱歌手"]),
+            ("夜曲", ["周杰伦"]),
+            ("稻香", ["周杰伦"]),
+        ])
+    ]
+    assert all(appmod.recalled_media_path(track["guid"]) is None for track in tracks)
+    displayed = appmod.disguise_client_json({"data": tracks})["data"]
+    assert [track["title"] for track in displayed] == [
+        "[VIP] 晴天", "☁️ 晴天", "☁️ 晴天 (Live)", "夜曲", "☁️ 稻香",
+    ]
+    assert [track["name"] for track in displayed] == [track["title"] for track in displayed]
+    assert tracks[0]["title"] == "[lx] [VIP] 晴天"
+
+    os.unlink(path)
+    assert appmod.disguise_client_json(tracks)[0]["title"] == "☁️ [VIP] 晴天"
+    assert appmod.disguise_client_json(tracks)[3]["title"] == "☁️ 夜曲"
+
+
 def test_daily_recommend_first_play_hits_local_without_online(env):
     """每日推荐 guid 首播即命中本地：无收藏/历史/.ref 依赖，在线请求次数为零。"""
     _, wav_bytes = _seed_library_song(env)

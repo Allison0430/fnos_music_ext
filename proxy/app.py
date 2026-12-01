@@ -5557,52 +5557,63 @@ def resolve_real_guid(candidate: str) -> str:
     return candidate
 
 
-def _online_track_display_title(guid: str, title: str) -> str:
-    title = strip_source_tag(title, keep_vip=True)
-    label = CONF["online_track_label"]
-    if not title or not label:
-        return title
+def _has_readable_download(guid: str) -> bool:
     try:
         path = recalled_media_path(guid)
-        if path and not _within_dir(path, CONF["cache_dir"]) and localmatch._readable_audio_file(path):
-            return title
+        return bool(path and not _within_dir(path, CONF["cache_dir"]) and localmatch._readable_audio_file(path))
     except (OSError, ValueError):
-        pass
-    return f"{label} {title}"
+        return False
 
 
 def disguise_client_json(obj):
-    """递归把客户端可见数据里的 online: 前缀 id 全部替换为官方 32-hex 形态。
+    """Encode online IDs for fnMusic and apply the configured track label."""
+    label = CONF["online_track_label"]
+    pending = []
+    wanted = set()
 
-    下发在线曲目时附加可配置的展示标记，同时统一伪装各出口的 ID；
-    入口（extract_guid/create/delete/event）经 resolve_real_guid 反解回真实 guid。
-    coverId 按官方惯例带 track_ 前缀；字符串内嵌的 guid（如 audioSpec.path）
-    一并替换。纯内存变换，不落盘、不触碰官方库，restore 后自然消失。
-    """
-    if isinstance(obj, dict):
-        out = {}
-        for k, v in obj.items():
-            if isinstance(v, str) and v.startswith("online:"):
-                if k in ("coverId", "cover_id"):
-                    out[k] = "track_" + fake_official_guid(v)
+    def encode(value):
+        if isinstance(value, dict):
+            out = {}
+            for key, item in value.items():
+                if isinstance(item, str) and item.startswith("online:"):
+                    guid = fake_official_guid(item)
+                    out[key] = f"track_{guid}" if key in ("coverId", "cover_id") else guid
                 else:
-                    out[k] = fake_official_guid(v)
-            else:
-                out[k] = disguise_client_json(v)
-        guid = obj.get("guid")
-        title = obj.get("title")
-        if (isinstance(guid, str) and is_online_guid(guid)
-                and isinstance(obj.get("audioSpec"), dict)
-                and isinstance(title, str) and title.strip()):
-            out["title"] = _online_track_display_title(guid, title)
-            if obj.get("name") == title:
-                out["name"] = out["title"]
-        return out
-    if isinstance(obj, list):
-        return [disguise_client_json(x) for x in obj]
-    if isinstance(obj, str):
-        return _ONLINE_ID_RE.sub(lambda m: fake_official_guid(m.group(0)), obj)
-    return obj
+                    out[key] = encode(item)
+            guid, title = value.get("guid"), value.get("title")
+            if (isinstance(guid, str) and is_online_guid(guid)
+                    and isinstance(value.get("audioSpec"), dict)
+                    and isinstance(title, str) and title.strip()):
+                display_title = strip_source_tag(title, keep_vip=True)
+                same_name = value.get("name") == title
+                out["title"] = display_title
+                if same_name:
+                    out["name"] = display_title
+                if display_title and label and not _has_readable_download(guid):
+                    names = value.get("artists")
+                    names = [_person_name(name) for name in names] if isinstance(names, list) else []
+                    artists = "\x1f".join(filter(None, names)) or _person_name(value.get("artist"))
+                    match = (localmatch.title_key(strip_source_tag(display_title)), localmatch.split_artist_set(artists))
+                    if all(match):
+                        wanted.add(match)
+                    pending.append((out, same_name, match))
+            return out
+        if isinstance(value, list):
+            return [encode(item) for item in value]
+        if isinstance(value, str):
+            return _ONLINE_ID_RE.sub(lambda m: fake_official_guid(m.group(0)), value)
+        return value
+
+    result = encode(obj)
+    if pending:
+        db_path = str(CONF.get("music_db") or dailyrec.music_db_path())
+        local = localmatch.readable_library_tracks(db_path, wanted)
+        for track, same_name, match in pending:
+            if match not in local:
+                track["title"] = f'{label} {track["title"]}'
+                if same_name:
+                    track["name"] = track["title"]
+    return result
 
 
 def extract_guid(request: Request, path_guid: str | None = None) -> str:
@@ -12985,7 +12996,8 @@ async def favorite_track_list(request: Request):
         snapshot = it.get("track") if isinstance(it.get("track"), dict) else None
         obj = build_favorite_track_obj(g, _snapshot_to_info(snapshot) if snapshot else None, created_at=it.get("createdAt"), template=template)
         obj["isFavorite"] = True
-        online_tracks.append(disguise_client_json(obj))
+        online_tracks.append(obj)
+    online_tracks = disguise_client_json(online_tracks)
     register_online_meta(online_tracks)
 
     data["list"] = official_list + online_tracks
@@ -16808,7 +16820,8 @@ async def play_history_list(request: Request):
                 }
         obj = build_favorite_track_obj(guid, info, created_at=int(it.get("playedAt") or time.time()), template=template)
         obj["isFavorite"] = guid in fav_set
-        online_tracks.append(disguise_client_json(obj))
+        online_tracks.append(obj)
+    online_tracks = disguise_client_json(online_tracks)
 
     seen = {str(x.get("guid")) for x in official if isinstance(x, dict)}
     merged_online = [t for t in online_tracks if t.get("guid") not in seen]

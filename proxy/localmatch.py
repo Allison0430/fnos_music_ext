@@ -53,7 +53,7 @@ def split_artist_set(value: str) -> frozenset[str]:
     return frozenset(name for name in (title_key(p) for p in parts) if name)
 
 
-_CANDIDATE_SQL = """
+_LIBRARY_TRACK_SQL = """
     SELECT t.id, t.guid, t.title, t.duration_ms,
            af.path, af.size, af.suffix,
            al.name AS album,
@@ -63,12 +63,11 @@ _CANDIDATE_SQL = """
       FROM track t
       JOIN audio_file af ON af.id = t.audio_file_id
       LEFT JOIN album al ON al.id = t.album_id
-     WHERE local_title(t.title) = ?
-       AND t.is_audio_file_deleted = 0
+     WHERE t.is_audio_file_deleted = 0
        AND t.is_admin_deleted = 0
-       AND t.is_cue = 0
        AND af.is_physical_file_deleted = 0
 """
+_CANDIDATE_SQL = _LIBRARY_TRACK_SQL + " AND t.is_cue = 0 AND local_title(t.title) = ?"
 
 
 def _readable_audio_file(path: str) -> tuple[int, float] | None:
@@ -144,6 +143,35 @@ def resolve_in_library(db_path: str, title: str, artist: str, album: str = "") -
         return _select_candidate(rows, needle_title, needle_artists, album)
     finally:
         con.close()
+
+
+def readable_library_tracks(
+    db_path: str, wanted: set[tuple[str, frozenset[str]]],
+) -> set[tuple[str, frozenset[str]]]:
+    """Find readable library matches for a response in one read-only scan.
+
+    CUE tracks count for display if their backing audio is readable. The
+    playback matcher still handles only files it can serve as a whole track.
+    """
+    if not wanted or not db_path or not os.path.exists(db_path):
+        return set()
+    titles = {title for title, _ in wanted}
+    found = set()
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)
+        try:
+            con.create_function("wanted_title", 1, lambda value: title_key(value) in titles, deterministic=True)
+            for title, artists, path in con.execute(
+                "SELECT title, artist_values, path FROM (" + _LIBRARY_TRACK_SQL + " AND wanted_title(t.title))"
+            ):
+                key = (title_key(title), split_artist_set(artists))
+                if key in wanted and key not in found and _readable_audio_file(path or ""):
+                    found.add(key)
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        logger.debug("library display match unavailable: %s", type(exc).__name__)
+    return found
 
 
 def resolve_guid(guid: str, needle_fn, db_path: str) -> "dict | None":

@@ -460,6 +460,7 @@ def test_enabled_playlist_saves_media_to_library_once(tmp_path, monkeypatch):
     import io
     import wave
 
+    monkeypatch.setattr(appmod, "_playlist_save_events", [])
     library = tmp_path / "library"
     monkeypatch.setitem(CONF, "tee_save_dir", str(library))
     monkeypatch.setitem(CONF, "cache_dir", str(tmp_path / "cache"))
@@ -505,6 +506,7 @@ def test_enabled_playlist_saves_media_to_library_once(tmp_path, monkeypatch):
         client.portal.call(finish_downloads)
 
     assert downloads == [FAKE_KUWO1]
+    assert [event[2] for event in appmod._playlist_save_events] == [fake_official_guid(FAKE_KUWO1)]
     saved_files = list(library.glob("*.wav"))
     assert len(saved_files) == 1
     with wave.open(str(saved_files[0])) as wav:

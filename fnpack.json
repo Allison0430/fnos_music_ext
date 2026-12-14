@@ -1,0 +1,36 @@
+{
+  "schema_version": "2",
+  "source_info": {
+    "name": "Allison · 飞牛音乐扩展",
+    "author": "Allison0430",
+    "homepage": "https://github.com/Allison0430/fnos_music_ext"
+  },
+  "apps": {
+    "fnmusic-ext": {
+      "display_name": "fnMusic 音源扩展",
+      "desc": "Allison0430 定制版。依赖官方飞牛音乐，通用安装包需要在 NAS 上构建镜像。",
+      "platform": "all",
+      "categories": [
+        "影音娱乐"
+      ],
+      "icon_url": "https://raw.githubusercontent.com/Allison0430/fnos_music_ext/main/packaging/fpk/ICON_256.PNG",
+      "maintainer": "javycoder",
+      "distributor": "Allison0430",
+      "run_as": "root",
+      "install_type": "",
+      "is_docker": false,
+      "releases": {
+        "3.3.1-1": {
+          "os_min_version": "1.2.0",
+          "packages": {
+            "all": {
+              "download_url": "https://github.com/Allison0430/fnos_music_ext/releases/download/fnmusic-ext-3.3.1-1/fnmusic-ext-3.3.1-1.fpk",
+              "sha256": "1d025a9ebb2512f09deca974078f434bc37ab7a63f1c2231d36cdcf8f14b0857",
+              "size": 43983311
+            }
+          }
+        }
+      }
+    }
+  }
+}

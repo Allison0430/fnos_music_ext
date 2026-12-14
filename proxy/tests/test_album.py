@@ -214,7 +214,7 @@ def test_musicdl_album_aggregate_detail(monkeypatch):
         detail = client.get("/music/api/v1/album", params={"guid": fake}).json()
         assert detail["code"] == 0
         titles = sorted(t["title"] for t in detail["data"]["tracks"])
-        assert titles == ["懦夫", "晴天"]  # 同专辑同源聚合，跨源/异专辑剔除
+        assert titles == ["☁️ 懦夫", "☁️ 晴天"]  # 同专辑同源聚合，跨源/异专辑剔除
         assert detail["data"]["trackCount"] == 2
 
 

@@ -25,12 +25,13 @@ import tempfile
 import time
 import contextlib
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager, closing
 from contextvars import ContextVar
 from copy import deepcopy
 from typing import Any, AsyncGenerator, Callable, Coroutine
 from urllib.parse import quote, urlsplit
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -60,6 +61,7 @@ try:
     from . import localmatch
     from . import artist_identity
     from . import music_compat
+    from .maintenance_socket import PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH, SIDEBAR_ORDER_PATH
     from .organize import target_dir as layout_target_dir, safe_part as safe_layout_part
     from .userstorage import (
         effective_user_root, merge_user_map, parse_user_map, user_ref_name,
@@ -69,6 +71,7 @@ try:
     from .media_url import hostname_for_log, validate_media_url
     from . import nmplaylists as nmpl
     from . import publicplaylists as pubpl
+    from . import sidebar_order
     from . import playlistsearch
     from . import transcode as tc
     from . import quality_policy as qp
@@ -86,6 +89,7 @@ except ImportError:  # uvicorn --app-dir proxy
     import localmatch  # type: ignore
     import artist_identity  # type: ignore
     import music_compat  # type: ignore
+    from maintenance_socket import PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH, SIDEBAR_ORDER_PATH
     from organize import target_dir as layout_target_dir, safe_part as safe_layout_part
     from userstorage import (  # type: ignore
         effective_user_root, merge_user_map, parse_user_map, user_ref_name,
@@ -95,6 +99,7 @@ except ImportError:  # uvicorn --app-dir proxy
     from media_url import hostname_for_log, validate_media_url  # type: ignore
     import nmplaylists as nmpl  # type: ignore
     import publicplaylists as pubpl  # type: ignore
+    import sidebar_order  # type: ignore
     import playlistsearch  # type: ignore
     import transcode as tc  # type: ignore
     import quality_policy as qp  # type: ignore
@@ -204,6 +209,9 @@ def _initial_musicdl_official_search() -> bool:
         env, env_file_exists=file_ok or "FNMUSIC_MUSICDL_ENABLED" in os.environ)
 
 
+_DEFAULT_ONLINE_TRACK_LABEL = "☁️"
+
+
 CONF = {
     "musicdl_url": os.environ.get("FNMUSIC_MUSICDL_URL", "http://127.0.0.1:8768"),
     "netease_url": os.environ.get("FNMUSIC_NETEASE_URL") or os.environ.get("FNMUSIC_MUSICBOX_URL", "http://127.0.0.1:8770"),
@@ -234,6 +242,8 @@ CONF = {
     "netease_quality": os.environ.get("FNMUSIC_NETEASE_QUALITY", "lossless"),
     "netease_search_limit": int(os.environ.get("FNMUSIC_NETEASE_SEARCH_LIMIT", "50")),
     "upstream_sock": os.environ.get("FNMUSIC_UPSTREAM_SOCK", "/var/run/trim_music_upstream.socket"),
+    "online_track_label": os.environ.get("FNMUSIC_ONLINE_TRACK_LABEL", _DEFAULT_ONLINE_TRACK_LABEL).strip(),
+    "online_library_dir": os.environ.get("FNMUSIC_ONLINE_LIBRARY_DIR", "").strip(),
     "online_limit": int(os.environ.get("FNMUSIC_ONLINE_LIMIT", "30")),
     "search_list_path": os.environ.get("FNMUSIC_SEARCH_LIST_PATH", "data.list"),
     # 空串同样回退默认：WebUI 允许把该键清空（恢复默认），热重载也走这条回退
@@ -683,6 +693,8 @@ _ENV_WATCH_KEYS: dict[str, tuple[str, str]] = {
     "FNMUSIC_SEARCH_DEEP_PAGE": ("search_deep_page", "bool"),
     "FNMUSIC_SEARCH_DEEP_MAX_PAGES": ("search_deep_max_pages", "deep_pages"),
     "FNMUSIC_WEB_SEARCH_RESULT_LIMIT": ("web_search_result_limit", "web_search_limit"),
+    "FNMUSIC_ONLINE_TRACK_LABEL": ("online_track_label", "str"),
+    "FNMUSIC_ONLINE_LIBRARY_DIR": ("online_library_dir", "str"),
     "FNMUSIC_PLAY_QUALITY": ("play_quality", "play_quality"),
     "FNMUSIC_DOWNLOAD_QUALITY": ("download_quality", "download_quality"),
     "FNMUSIC_QUALITY_MODE": ("quality_mode", "quality_mode"),
@@ -1840,15 +1852,17 @@ def source_display_prefix(src: str, item: dict | None = None) -> str:
     return ""
 
 
-def strip_source_tag(title: str) -> str:
+def strip_source_tag(title: str, *, keep_vip: bool = False) -> str:
     """剥离来源/VIP 标记前缀。仅精确匹配已知标记（含 [脚本名-平台] 全部变体与
     列表里全部洛雪备注名），不用泛化正则，避免误伤本身以方括号开头的歌名。
 
     有界循环剥离（最多 3 层）：[VIP] 与来源标记可叠加（如 "[music box] [VIP] x"），
-    业务命名前必须剥净。"""
+    业务命名前必须剥净。展示时可保留独立的 VIP 标记。"""
     t = str(title or "")
     candidates = [_SOURCE_TAG_NETEASE, _SOURCE_TAG_MUSICDL, _SOURCE_TAG_LX_FALLBACK,
-                  _SOURCE_TAG_VIP, *_LX_DISPLAY_TAGS]
+                  f"{_DEFAULT_ONLINE_TRACK_LABEL} ", "[音源] ", *_LX_DISPLAY_TAGS]
+    if not keep_vip:
+        candidates.append(_SOURCE_TAG_VIP)
     script_parts = {"lx", *_LX_SCRIPT_MAP_CACHE["by_platform"].values()}
     for entry in _lx_source_entries():
         name = str(entry.get("name") or "").strip()
@@ -5547,30 +5561,83 @@ def resolve_real_guid(candidate: str) -> str:
     return candidate
 
 
-def disguise_client_json(obj):
-    """递归把客户端可见数据里的 online: 前缀 id 全部替换为官方 32-hex 形态。
+def _has_readable_download(guid: str, folder: str, *, user_guid: str = "") -> bool:
+    try:
+        path = find_saved_user_file(guid, user_guid) if user_guid and CONF.get("tee_save_by_user") else recalled_media_path(guid)
+        return bool(path and not _within_dir(path, CONF["cache_dir"])
+                    and (not folder or _within_dir(path, folder)) and localmatch._readable_audio_file(path))
+    except (OSError, ValueError):
+        return False
 
-    所有下发出口（搜索/元数据/歌词/收藏/历史/每日推荐曲目）统一伪装；
-    入口（extract_guid/create/delete/event）经 resolve_real_guid 反解回真实 guid。
-    coverId 按官方惯例带 track_ 前缀；字符串内嵌的 guid（如 audioSpec.path）
-    一并替换。纯内存变换，不落盘、不触碰官方库，restore 后自然消失。
-    """
-    if isinstance(obj, dict):
-        out = {}
-        for k, v in obj.items():
-            if isinstance(v, str) and v.startswith("online:"):
-                if k in ("coverId", "cover_id"):
-                    out[k] = "track_" + fake_official_guid(v)
+
+def _display_track_match_key(track: dict, title: str) -> tuple[str, frozenset[str]]:
+    names = track.get("artists")
+    names = [_person_name(name) for name in names] if isinstance(names, list) else []
+    artists = "\x1f".join(filter(None, names)) or _person_name(track.get("artist"))
+    return localmatch.title_key(strip_source_tag(title)), localmatch.split_artist_set(artists)
+
+
+def disguise_client_json(obj, *, user_guid: str = ""):
+    """Encode online IDs for fnMusic and apply the configured track label."""
+    label = CONF["online_track_label"]
+    folder = CONF["online_library_dir"]
+    pending = []
+    wanted = set()
+    official_tracks = []
+
+    def encode(value):
+        if isinstance(value, dict):
+            out = {}
+            for key, item in value.items():
+                if isinstance(item, str) and item.startswith("online:"):
+                    guid = fake_official_guid(item)
+                    out[key] = f"track_{guid}" if key in ("coverId", "cover_id") else guid
                 else:
-                    out[k] = fake_official_guid(v)
-            else:
-                out[k] = disguise_client_json(v)
-        return out
-    if isinstance(obj, list):
-        return [disguise_client_json(x) for x in obj]
-    if isinstance(obj, str):
-        return _ONLINE_ID_RE.sub(lambda m: fake_official_guid(m.group(0)), obj)
-    return obj
+                    out[key] = encode(item)
+            guid, title, audio_spec = value.get("guid"), value.get("title"), value.get("audioSpec")
+            if (not isinstance(guid, str) or not isinstance(audio_spec, dict)
+                    or not isinstance(title, str) or not title.strip()):
+                return out
+            if is_online_guid(guid):
+                display_title = strip_source_tag(title, keep_vip=True)
+                same_name = value.get("name") == title
+                out["title"] = display_title
+                if same_name:
+                    out["name"] = display_title
+                if display_title and label and not _has_readable_download(guid, folder, user_guid=user_guid):
+                    match = _display_track_match_key(value, display_title)
+                    if all(match):
+                        wanted.add(match)
+                    pending.append((out, same_name, match))
+            elif label:
+                path = audio_spec.get("path")
+                if isinstance(path, str) and os.path.isabs(path):
+                    official_tracks.append((value, title, path))
+            return out
+        if isinstance(value, list):
+            return [encode(item) for item in value]
+        if isinstance(value, str):
+            return _ONLINE_ID_RE.sub(lambda m: fake_official_guid(m.group(0)), value)
+        return value
+
+    result = encode(obj)
+    if pending:
+        db_path = str(CONF.get("music_db") or dailyrec.music_db_path())
+        accepts_path = (lambda path: _within_dir(path, folder)) if folder else None
+        # A local item returned by the official API is also direct library evidence.
+        local = set()
+        for official, title, path in official_tracks:
+            match = _display_track_match_key(official, title)
+            if (match in wanted and match not in local and (accepts_path is None or accepts_path(path))
+                    and localmatch._readable_audio_file(path)):
+                local.add(match)
+        local.update(localmatch.readable_library_tracks(db_path, wanted - local, accepts_path=accepts_path))
+        for track, same_name, match in pending:
+            if match not in local:
+                track["title"] = f'{label} {track["title"]}'
+                if same_name:
+                    track["name"] = track["title"]
+    return result
 
 
 def extract_guid(request: Request, path_guid: str | None = None) -> str:
@@ -5972,6 +6039,12 @@ async def _maintenance_scan_user(user_guid: str) -> tuple[int, dict]:
 
 async def _maintenance_request(method: str, path: str, body: dict) -> tuple[int, dict]:
     global _maintenance_task, _organize_task, _last_organize_job
+    if method == "POST" and path == SIDEBAR_ORDER_PATH:
+        return sidebar_order.manage(_HOME, body)
+    if path == PLAYLIST_DOWNLOAD_PATH:
+        return await _manage_playlist_downloads(method, body)
+    if method == "GET" and path == PLAYLIST_DOWNLOAD_TASKS_PATH:
+        return 200, {"ok": True, "tasks": list(reversed(_playlist_download_jobs.values()))}
     if method == "GET":
         if path == "/api/diagnostics/status":
             return 200, await _proxy_diagnostic_status()
@@ -6118,7 +6191,8 @@ async def _maintenance_request(method: str, path: str, body: dict) -> tuple[int,
 
 @asynccontextmanager
 async def lifespan(fastapi_app: FastAPI):
-    global _LX_SCRIPT_MAP_TASK, _LIKED_EPOCH, _LIKED_BUILD_LOCK
+    global _LX_SCRIPT_MAP_TASK, _LIKED_EPOCH, _LIKED_BUILD_LOCK, _playlist_save_loop
+    _playlist_save_loop = asyncio.get_running_loop()
     # 安装/升级期间 venv 里包目录可能被原子替换；Python 3.11 的 FileFinder 仅按秒级
     # mtime 判断目录缓存是否过期，替换发生在同一秒内会保留缺子包的旧清单（症状：
     # 首个请求期 "No module named anyio._backends"，重试进程则正常）。服务开始对外
@@ -7376,7 +7450,7 @@ def _install_library_audio_staged(part: str, guid: str, ext: str, title: str,
     _remove_quiet(part)
     logger.info("staged: uploaded %s", dest)
 
-    remember_media_path(guid, dest, user_guid=user_guid)
+    _record_playlist_library_save(guid, dest, user_guid)
 
     if CONF.get("lyric_auto_dl"):
         promote_shadow_lyric(guid, dest)
@@ -7406,7 +7480,7 @@ def _install_library_audio(part: str, guid: str, ext: str, title: str, artist: s
             # 用户自有文件的字节绝不动（issue #52）。
             _remove_quiet(part)
             logger.info("library file already exists for %s, reuse %s", guid, dest)
-            remember_media_path(guid, dest, user_guid=user_guid)
+            _record_playlist_library_save(guid, dest, user_guid)
             # 自动下载歌词开启时，无音频时代落在 cache 的影子歌词跟随音频进曲库，词曲贴身
             if CONF.get("lyric_auto_dl"):
                 promote_shadow_lyric(guid, dest)
@@ -7434,7 +7508,7 @@ def _install_library_audio(part: str, guid: str, ext: str, title: str, artist: s
                     logger.info("cover embedded for %s: %s", guid, dest)
             except Exception as e:
                 logger.debug("cover embed step skipped for %s: %s", guid, e)
-        remember_media_path(guid, dest, user_guid=user_guid)
+        _record_playlist_library_save(guid, dest, user_guid)
         # 自动下载歌词开启时，无音频时代落在 cache 的影子歌词跟随音频进曲库，词曲贴身
         if CONF.get("lyric_auto_dl"):
             promote_shadow_lyric(guid, dest)
@@ -8707,11 +8781,11 @@ def _prune_full_fetch_state(now: float) -> None:
             del _full_fetch_failed[g]
 
 
-def _register_background_fetch(request: Request, guid: str, gate_key: str,
+def _register_background_fetch(request: Request, guid: str, gate_key: str | None,
                                direct_target: DirectMediaTarget | None = None,
                                *, ignore_global_cache: bool = False) -> bool:
     """后台整轨下载通用注册逻辑，按 gate_key 指定的 CONF 键做门禁。"""
-    if not CONF.get(gate_key):
+    if gate_key is not None and not CONF.get(gate_key):
         return False
     headers = copy_incoming_headers(request)
     scope = _storage_scope(headers) if CONF.get("tee_save_by_user") else ""
@@ -8720,7 +8794,7 @@ def _register_background_fetch(request: Request, guid: str, gate_key: str,
         return False
     if CONF.get("tee_save_by_user") and not ignore_global_cache:
         return False
-    if task_key in _tee_active:
+    if task_key in _tee_active and (gate_key is not None or CONF.get("tee_save_enabled")):
         # tee 流式下载同 guid 进行中：不重复下载，tee 转正/切歌续传路径会调度后续动作
         return False
     task = _full_fetch_tasks.get(task_key)
@@ -9163,6 +9237,7 @@ async def _full_fetch_download(guid: str, cred_headers: dict, force_mp3: bool = 
         length = resp.headers.get("content-length", "")
         if length.isdigit():
             expected = int(length)
+        _update_playlist_fetch_progress(task_key, "downloading", 0, expected)
         # staged 模式下先落本地暂存区，完整下载并加工后再一次性写入目标目录
         directory = staged_dir() if (use_staged_save() or CONF.get("tee_save_by_user")) else tee_save_dir()
         os.makedirs(directory, exist_ok=True)
@@ -9172,12 +9247,15 @@ async def _full_fetch_download(guid: str, cred_headers: dict, force_mp3: bool = 
             if first:
                 fp.write(first)
                 written += len(first)
+                _update_playlist_fetch_progress(task_key, "downloading", written, expected)
             async for chunk in chunks:
                 if chunk:
                     fp.write(chunk)
                     written += len(chunk)
+                    _update_playlist_fetch_progress(task_key, "downloading", written, expected)
         if written < 1024 or (expected is not None and written != expected):
             raise RuntimeError(f"size mismatch written={written} expected={expected}")
+        _update_playlist_fetch_progress(task_key, "saving", written, expected)
         info = await _info_for_background_save(fake_request, guid, info)
         ext = ext or (info or {}).get("ext") or "mp3"
         if ext in _LOSSLESS_EXTS:
@@ -9342,7 +9420,7 @@ async def _copy_saved_audio_for_user(guid: str, user_guid: str, source: str,
             _remove_quiet(part)
 
 
-async def _ensure_user_saved_task(guid: str, headers: dict, gate_key: str,
+async def _ensure_user_saved_task(guid: str, headers: dict, gate_key: str | None,
                                   direct_target: DirectMediaTarget | None = None) -> None:
     try:
         user_guid = await _resolve_storage_user(headers)
@@ -9361,6 +9439,7 @@ async def _ensure_user_saved_task(guid: str, headers: dict, gate_key: str,
         if not source:
             source = _find_user_retry_file(guid, _storage_scope(headers))
         if source and os.path.getsize(source) > 0:
+            _update_playlist_fetch_progress(_save_task_key(guid, _storage_scope(headers)), "saving", 0, None)
             await _copy_saved_audio_for_user(guid, user_guid, source, headers)
             return
         _register_background_fetch(
@@ -9373,7 +9452,7 @@ async def _ensure_user_saved_task(guid: str, headers: dict, gate_key: str,
         logger.warning("per-user save failed for %s: %s", guid, type(exc).__name__)
 
 
-def _ensure_user_saved(guid: str, headers: dict, *, gate_key: str = "tee_save_enabled",
+def _ensure_user_saved(guid: str, headers: dict, *, gate_key: str | None = "tee_save_enabled",
                        direct_target: DirectMediaTarget | None = None) -> None:
     if not CONF.get("tee_save_by_user") or not headers:
         return
@@ -12944,7 +13023,8 @@ async def favorite_track_list(request: Request):
         snapshot = it.get("track") if isinstance(it.get("track"), dict) else None
         obj = build_favorite_track_obj(g, _snapshot_to_info(snapshot) if snapshot else None, created_at=it.get("createdAt"), template=template)
         obj["isFavorite"] = True
-        online_tracks.append(disguise_client_json(obj))
+        online_tracks.append(obj)
+    online_tracks = disguise_client_json(online_tracks)
     register_online_meta(online_tracks)
 
     data["list"] = official_list + online_tracks
@@ -13256,6 +13336,186 @@ def plt_dir() -> str:
     return CONF.get("plt_dir") or os.path.join(_HOME, "playlist_tracks")
 
 
+def _playlist_download_state_path(user_guid: str) -> Path:
+    return Path(plt_dir()) / "autodownload" / (sanitize_user_guid(user_guid) + ".json")
+
+
+def _read_playlist_download_state(user_guid: str) -> dict:
+    try:
+        return json.loads(_playlist_download_state_path(user_guid).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"playlists": {}, "enabled": []}
+
+
+def _write_playlist_download_state(user_guid: str, state: dict) -> None:
+    path = _playlist_download_state_path(user_guid)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
+        temp_path = Path(out.name)
+        try:
+            json.dump(state, out, ensure_ascii=False)
+            out.close()
+            temp_path.replace(path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
+async def _manage_playlist_downloads(method: str, body: dict) -> tuple[int, dict]:
+    try:
+        users = await asyncio.to_thread(list_music_users)
+        async with _PLT_LOCK:
+            if method == "POST":
+                user_guid = body["user_guid"]
+                if not any(user["guid"] == user_guid for user in users):
+                    return 404, {"ok": False, "error": "找不到该飞牛音乐账号"}
+                state = _read_playlist_download_state(user_guid)
+                selected = body["playlist_guids"]
+                if set(selected) - state["playlists"].keys():
+                    return 409, {"ok": False, "error": "歌单列表已变化，请刷新后再保存"}
+                state["enabled"] = selected
+                _write_playlist_download_state(user_guid, state)
+                return 200, {"ok": True, "enabled": selected}
+
+            for user in users:
+                state = _read_playlist_download_state(user["guid"])
+                user["playlists"] = [
+                    {"guid": guid, "name": name, "enabled": guid in state["enabled"]}
+                    for guid, name in state["playlists"].items()
+                ]
+            return 200, {"ok": True, "users": users}
+    except (ValueError, OSError) as exc:
+        logger.warning("Cannot access playlist download settings: %s", type(exc).__name__)
+        return 503, {"ok": False, "error": "无法读取或保存飞牛音乐歌单设置"}
+
+
+async def _observe_official_playlists(user_guid: str, data: object) -> None:
+    if user_guid in ("", "shared") or not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        return
+    rows = data["list"]
+    playlists = {
+        row["guid"]: row["name"] for row in rows
+        if isinstance(row, dict) and isinstance(row.get("guid"), str)
+        and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", row["guid"])
+        and isinstance(row.get("name"), str) and row["name"]
+    }
+    try:
+        async with _PLT_LOCK:
+            state = _read_playlist_download_state(user_guid)
+            # List endpoints can return partial pages or filtered lists. Keep selections
+            # across those responses, and remove IDs on a confirmed official delete.
+            merged = {**state["playlists"], **playlists}
+            if merged != state["playlists"]:
+                state["playlists"] = merged
+                _write_playlist_download_state(user_guid, state)
+    except (ValueError, OSError) as exc:
+        logger.warning("Cannot record official playlists: %s", type(exc).__name__)
+
+
+def _start_playlist_download(request: Request, guid: str) -> None:
+    if CONF.get("tee_save_by_user"):
+        _ensure_user_saved(guid, copy_incoming_headers(request), gate_key=None)
+        return
+    cached = find_cache_file(guid)
+    if cached:
+        if _is_rolling_cache_stem(cached, guid):
+            _schedule_rolling_promote(guid, copy_incoming_headers(request), cached)
+    else:
+        _register_background_fetch(request, guid, None)
+
+
+# Only playlist-triggered tasks are exposed here. The existing download paths
+# still own fetch, directory selection, deduplication, and media validation.
+_playlist_download_jobs: OrderedDict[str, dict] = OrderedDict()
+_playlist_download_active: dict[tuple[str, str], dict] = {}
+_playlist_download_observers: dict[object, list[dict]] = {}
+_playlist_download_watchers: set[asyncio.Task] = set()
+_PLAYLIST_DOWNLOAD_RECENT = 50
+
+
+def _update_playlist_fetch_progress(key: object, state: str, written: int,
+                                    total: int | None) -> None:
+    for job in _playlist_download_observers.get(key, ()):
+        job.update(state=state, bytes_done=written, bytes_total=total)
+
+
+def _playlist_download_is_saved(guid: str, user_guid: str) -> bool:
+    if CONF.get("tee_save_by_user"):
+        return bool(find_saved_user_file(guid, user_guid))
+    path = find_cache_file(guid)
+    return bool(path and not _is_rolling_cache_stem(path, guid))
+
+
+def _prune_playlist_download_jobs() -> None:
+    recent = [key for key, job in _playlist_download_jobs.items() if job["finished_at"]]
+    for key in recent[:-_PLAYLIST_DOWNLOAD_RECENT]:
+        del _playlist_download_jobs[key]
+
+
+async def _watch_playlist_download(request: Request, guid: str, user_guid: str, job: dict) -> None:
+    headers = copy_incoming_headers(request)
+    scope = _storage_scope(headers) if CONF.get("tee_save_by_user") else ""
+    key = _save_task_key(guid, scope)
+    observers = _playlist_download_observers.setdefault(key, [])
+    observers.append(job)
+    try:
+        if _playlist_download_is_saved(guid, user_guid):
+            job["state"] = "existing"
+            return
+        _start_playlist_download(request, guid)
+        while True:
+            worker = _ensure_user_save_tasks.get(key)
+            if worker is None or worker.done():
+                worker = _full_fetch_tasks.get(key)
+            if worker is not None and not worker.done():
+                await asyncio.shield(worker)
+                continue
+            if key in _rolling_promote_active or (key in _tee_active and CONF.get("tee_save_enabled")):
+                if job["state"] == "preparing":
+                    job["state"] = "saving"
+                await asyncio.sleep(0.25)
+                continue
+            break
+        if _playlist_download_is_saved(guid, user_guid):
+            job["state"] = "saved"
+        else:
+            job.update(state="failed", message="未能保存到曲库，可查看运行日志")
+    except asyncio.CancelledError:
+        job.update(state="failed", message="下载任务中断")
+        raise
+    except Exception as exc:
+        job.update(state="failed", message="下载遇到错误，可查看运行日志")
+        logger.warning("Playlist download tracking failed: %s", type(exc).__name__)
+    finally:
+        job["finished_at"] = time.time()
+        _playlist_download_active.pop((user_guid, guid), None)
+        observers.remove(job)
+        if not observers:
+            del _playlist_download_observers[key]
+        _prune_playlist_download_jobs()
+
+
+def _queue_playlist_download(request: Request, guid: str, user_guid: str,
+                             playlist_name: str, track: dict) -> None:
+    key = (user_guid, guid)
+    current = _playlist_download_active.get(key)
+    if current is not None:
+        if playlist_name not in current["playlists"]:
+            current["playlists"].append(playlist_name)
+        return
+    title, artist, _ = _tag_fields(track)
+    job = {
+        "id": uuid4().hex, "title": title or "未知歌曲", "artist": artist,
+        "playlists": [playlist_name], "state": "preparing",
+        "bytes_done": 0, "bytes_total": None, "started_at": time.time(),
+        "finished_at": None,
+    }
+    _playlist_download_jobs[job["id"]] = job
+    _playlist_download_active[key] = job
+    watcher = asyncio.create_task(_watch_playlist_download(request, guid, user_guid, job))
+    _playlist_download_watchers.add(watcher)
+    watcher.add_done_callback(_playlist_download_watchers.discard)
+
+
 def plt_dir_has_data() -> bool:
     """目录里存在任一用户文件才启用读接口拦截路径，否则纯透传（零开销零风险）。"""
     try:
@@ -13390,6 +13650,8 @@ async def playlist_add_track(request: Request):
         snapshots[g] = build_favorite_track_obj(g, await _best_effort_online_info(request, g), created_at=now)
 
     saved = False
+    added = []
+    selected_playlist = ""
     autobind = bool(CONF.get("fav_auto_bind"))
     # issue #120：加入歌单只有被证实为用户显式保存才允许自动下载/绑定；
     # 判定不可靠（unknown）时只保存歌单内容，绝不批量下载整份列表。
@@ -13418,14 +13680,21 @@ async def playlist_add_track(request: Request):
                     if autobind_intent:
                         entry["bind"] = "pending"
                     bucket.append(entry)
-            save_playlist_tracks(user_guid, items)
-            saved = True
+                    added.append(g)
+            saved = save_playlist_tracks(user_guid, items)
+            if saved and added and is_authed and user_guid not in ("", "shared"):
+                settings = _read_playlist_download_state(user_guid)
+                if playlist_guid in settings["enabled"]:
+                    selected_playlist = settings["playlists"].get(playlist_guid) or "已启用的歌单"
         except Exception as e:
             logger.warning("Error updating playlist tracks for user %s: %s", user_guid, e)
 
     if saved and autobind_intent:
         for g in online:
             _register_fav_autobind(request, g, user_guid, playlist_guid=playlist_guid)
+    if selected_playlist:
+        for g in added:
+            _queue_playlist_download(request, g, user_guid, selected_playlist, snapshots[g])
 
     return JSONResponse(content={"code": 0, "msg": "", "data": None})
 
@@ -13515,7 +13784,7 @@ async def playlist_delete(request: Request):
             body = {}
         playlist_guid = str(body.get("guid") or "").strip() if isinstance(body, dict) else ""
         resolved = resolve_real_guid(playlist_guid)
-        if playlist_guid and not dailyrec.is_recommend_playlist_guid(resolved) and plt_dir_has_data():
+        if playlist_guid and not dailyrec.is_recommend_playlist_guid(resolved) and os.path.isdir(plt_dir()):
             is_authed, user_guid, _ = await _probe_upstream_auth(request, upstream_client)
             if is_authed:
                 async with _PLT_LOCK:
@@ -13523,6 +13792,11 @@ async def playlist_delete(request: Request):
                         items = load_playlist_tracks(user_guid)
                         if items.pop(resolved, None) is not None or items.pop(playlist_guid, None) is not None:
                             save_playlist_tracks(user_guid, items)
+                        if user_guid not in ("", "shared"):
+                            state = _read_playlist_download_state(user_guid)
+                            if state["playlists"].pop(resolved, None) is not None:
+                                state["enabled"] = [g for g in state["enabled"] if g != resolved]
+                                _write_playlist_download_state(user_guid, state)
                     except Exception as e:
                         logger.warning("Error purging playlist tracks for user %s: %s", user_guid, e)
                 # 官方已写入该歌单的绑定登记同步清理，防孤儿转发
@@ -13560,6 +13834,7 @@ async def playlist_list(request: Request):
     is_authed, user_guid, auth_resp = await _probe_upstream_auth(request, upstream_client)
     if not is_authed:
         return auth_resp or JSONResponse(content=envelope, headers=headers)
+    await _observe_official_playlists(user_guid, envelope.get("data"))
 
     kinds = _recommend_injectable_kinds(user_guid)
     # 网易账号歌单：实例级内容（同热门推荐），shared 会话同样可见；
@@ -13568,6 +13843,10 @@ async def playlist_list(request: Request):
     public_on = bool(CONF.get("public_playlists_enabled"))
     if not kinds and not nm_on and not public_on:
         # 两个推荐开关全关（或 shared 会话无任何可注入类型）且账号歌单关闭：不注入
+        data = envelope.get("data")
+        if isinstance(data, dict) and isinstance(data.get("list"), list):
+            sidebar_order.apply_sidebar_order(data, _HOME, user_guid, dailyrec.online_playlist_kind,
+                                              complete=type(data.get("total")) is not int or data["total"] <= len(data["list"]))
         return JSONResponse(content=envelope, headers=headers)
 
     data = envelope.get("data")
@@ -13575,6 +13854,7 @@ async def playlist_list(request: Request):
         data = {"list": [], "total": 0}
         envelope["data"] = data
     official = data.get("list")
+    complete = isinstance(official, list) and (type(data.get("total")) is not int or data["total"] <= len(official))
     if not isinstance(official, list):
         official = []
         data["list"] = official
@@ -13635,6 +13915,7 @@ async def playlist_list(request: Request):
     data["list"] = recs + public_cards + nm_cards + official
     total = data.get("total")
     data["total"] = (total if isinstance(total, int) else len(official)) + len(recs) + len(public_cards) + len(nm_cards)
+    sidebar_order.apply_sidebar_order(data, _HOME, user_guid, dailyrec.online_playlist_kind, complete=complete)
     response = JSONResponse(content=envelope, headers=headers)
     if consumed_liked is not None:
         _mark_liked_response_fetched(user_guid, consumed_liked)
@@ -13876,7 +14157,7 @@ async def playlist_track_list(request: Request):
             content=disguise_client_json({
                 "code": 0, "msg": "ok",
                 "data": {"list": page_tracks, "total": len(tracks), "sort": request.query_params.get("sort") or ""},
-            })
+            }, user_guid=user_guid)
         )
     nm_pl_id = nmpl.nm_playlist_id_from_guid(guid) or nmpl.nm_playlist_id_from_guid(resolve_real_guid(guid))
     if nm_pl_id:
@@ -13911,7 +14192,7 @@ async def playlist_track_list(request: Request):
                 "code": 0,
                 "msg": "ok",
                 "data": {"list": page_tracks, "total": len(tracks), "sort": request.query_params.get("sort") or ""},
-            })
+            }, user_guid=user_guid)
         )
     if not kind:
         # 官方歌单：本地存在在线附加条目才拦截合并，否则纯透传
@@ -13981,7 +14262,7 @@ async def playlist_track_list(request: Request):
 
         data["list"] = official_list + online_page
         data["total"] = official_total + len(online_objs)
-        return JSONResponse(content=disguise_client_json(envelope), headers=headers)
+        return JSONResponse(content=disguise_client_json(envelope, user_guid=user_guid), headers=headers)
 
 
     upstream_client = get_upstream_client(request.app)
@@ -14016,7 +14297,7 @@ async def playlist_track_list(request: Request):
             "code": 0,
             "msg": "ok",
             "data": {"list": page_tracks, "total": len(tracks), "sort": request.query_params.get("sort") or ""},
-        })
+        }, user_guid=user_guid)
     )
     if kind == "liked" and page_tracks:
         _mark_liked_response_fetched(user_guid, bundle)
@@ -16301,6 +16582,66 @@ async def search_album(request: Request, subpath: str = ""):
     return JSONResponse(content=disguise_client_json(envelope), headers=headers)
 
 
+# Recover missing history metadata from exact track IDs in the same user's playlists.
+def _playlist_history_missing(value: Any) -> bool:
+    return str(value or "").strip().casefold() in {
+        "", "未知曲目", "未知歌曲", "未知歌手", "未知艺术家", "未知专辑", "unknown",
+        "unknown track", "unknown artist",
+    }
+
+
+def _playlist_history_metadata(user_guid: str, wanted: set[str]) -> dict[str, dict]:
+    candidates = {}
+    if not wanted:
+        return candidates
+    for bucket in load_playlist_tracks(user_guid).values():
+        for item in bucket:
+            if not isinstance(item, dict):
+                continue
+            guid = item.get("guid")
+            if not isinstance(guid, str) or guid not in wanted:
+                continue
+            snap = item.get("track")
+            if not isinstance(snap, dict):
+                continue
+            title, artist, album = _tag_fields(snap)
+            fields = {
+                "title": strip_source_tag(title),
+                "artist": artist,
+                "album": album,
+                "duration_s": _snapshot_to_info(snap).get("duration_s"),
+            }
+            choices = candidates.setdefault(guid, {})
+            for field, value in fields.items():
+                if field == "duration_s":
+                    valid = type(value) in (int, float) and 0 < value < math.inf
+                else:
+                    valid = not _playlist_history_missing(value)
+                if valid:
+                    choices.setdefault(field, set()).add(value)
+    return {
+        guid: {field: next(iter(values)) for field, values in choices.items() if len(values) == 1}
+        for guid, choices in candidates.items()
+    }
+
+
+def _fill_playlist_history_metadata(snapshot: dict, fields: dict) -> bool:
+    missing = ("title", "artist")
+    if not any(_playlist_history_missing(snapshot.get(key)) for key in missing):
+        return False
+    repaired = False
+    for key in missing:
+        if key in fields and _playlist_history_missing(snapshot.get(key)):
+            snapshot[key] = fields[key]
+            repaired = True
+    if repaired:
+        if "album" in fields and _playlist_history_missing(snapshot.get("album")):
+            snapshot["album"] = fields["album"]
+        if "duration_s" in fields and not snapshot.get("duration_s"):
+            snapshot["duration_s"] = fields["duration_s"]
+    return repaired
+
+
 @app.post("/music/api/v1/event/report")
 async def event_report(request: Request):
     upstream_client = get_upstream_client(request.app)
@@ -16330,6 +16671,7 @@ async def event_report(request: Request):
         is_authed, user_guid, auth_resp = await _probe_upstream_auth(request, upstream_client)
         if is_authed:
             async with _HISTORY_LOCK:
+                playlist_metadata = None
                 for guid, payload in online_plays:
                     info = stub_online_info(guid)
                     title = str(info.get("title") or "").strip()
@@ -16347,7 +16689,10 @@ async def event_report(request: Request):
                             "album": payload.get("album"),
                             "albumName": payload.get("albumName"),
                         })
-                        # 客户端上报的是搜索列表里带来源标记的显示名，入库前剥离
+                        # 客户端上报的显示名可能带自定义标记，写历史前剥离。
+                        label = CONF["online_track_label"]
+                        if label:
+                            p_title = p_title.removeprefix(f"{label} ")
                         p_title = strip_source_tag(p_title)
                         title = p_title or title
                         artist = p_artist or artist
@@ -16397,6 +16742,12 @@ async def event_report(request: Request):
                         snapshot["album"] = album
                     if duration_s:
                         snapshot["duration_s"] = duration_s
+                    if any(_playlist_history_missing(snapshot.get(key)) for key in ("title", "artist")):
+                        if playlist_metadata is None:
+                            playlist_metadata = _playlist_history_metadata(
+                                user_guid, {track_id for track_id, _ in online_plays},
+                            )
+                        _fill_playlist_history_metadata(snapshot, playlist_metadata.get(guid, {}))
                     dailyrec.record_online_play(user_guid, guid, snapshot)
         elif auth_resp is not None and not other_events:
             return auth_resp
@@ -16450,6 +16801,23 @@ async def play_history_list(request: Request):
 
     async with _HISTORY_LOCK:
         online_items = dailyrec.load_online_play_history(user_guid)
+        missing = []
+        for item in online_items:
+            guid = item.get("guid")
+            snapshot = item.get("track")
+            snapshot = snapshot if isinstance(snapshot, dict) else {}
+            if (isinstance(guid, str) and is_online_guid(guid)
+                    and any(_playlist_history_missing(snapshot.get(key)) for key in ("title", "artist"))):
+                missing.append((guid, item, snapshot))
+        if missing:
+            metadata = _playlist_history_metadata(user_guid, {guid for guid, _, _ in missing})
+            changed = False
+            for guid, item, snapshot in missing:
+                if _fill_playlist_history_metadata(snapshot, metadata.get(guid, {})):
+                    item["track"] = snapshot
+                    changed = True
+            if changed:
+                dailyrec.save_online_play_history(user_guid, online_items)
     fav_set = await _online_favorite_set_for_user(user_guid)
     template = official_track_template(official)
     online_tracks = []
@@ -16485,7 +16853,8 @@ async def play_history_list(request: Request):
                 }
         obj = build_favorite_track_obj(guid, info, created_at=int(it.get("playedAt") or time.time()), template=template)
         obj["isFavorite"] = guid in fav_set
-        online_tracks.append(disguise_client_json(obj))
+        online_tracks.append(obj)
+    online_tracks = disguise_client_json(online_tracks)
 
     seen = {str(x.get("guid")) for x in official if isinstance(x, dict)}
     merged_online = [t for t in online_tracks if t.get("guid") not in seen]
@@ -16690,6 +17059,166 @@ async def shared_library_change(request: Request):
     if envelope.get("code") == 0:
         invalidate_library_dir()
     return JSONResponse(content=envelope, headers=headers)
+
+
+# trim.music 1.1.19 的歌单模块。校验失败时按原样转发给官方应用。
+_PLAYLIST_WEB_ASSET = "8a84e406c08ac9594f47222406598f75-DePqUaS4.js"
+_PLAYLIST_WEB_SHA256 = "46152c24324261cec867024d8222efd39d02809767742f5942fb0e38b8b7d1e3"
+_PLAYLIST_WEB_HOOK = "fnmusic-playlist-cloud-refresh-v2.js"
+_PLAYLIST_WEB_STATIC_PATH = "/music/static/assets/"
+_PLAYLIST_WEB_HOOK_FILE = Path(__file__).with_name("static") / "playlist-cloud-refresh.js"
+_PLAYLIST_SAVE_PATH = "/music/api/v1/fnmusic-ext/playlist-saves"
+_PLAYLIST_SAVE_TTL = 120
+_PLAYLIST_SAVE_LIMIT = 12000
+_playlist_save_loop: asyncio.AbstractEventLoop | None = None
+_playlist_save_events: deque[tuple[float, str, str, str, str]] = deque(maxlen=512)
+_playlist_save_listeners: dict[asyncio.Queue, tuple[str, set[str]]] = {}
+_playlist_track_id = re.compile(r"[a-f0-9]{32}")
+
+
+def _publish_playlist_library_save(guid: str, user_guid: str) -> None:
+    track_id = fake_official_guid(guid)
+    event_id = uuid4().hex
+    _playlist_save_events.append((time.monotonic(), event_id, track_id, guid, user_guid))
+    for queue, (subscriber, tracks) in _playlist_save_listeners.items():
+        if track_id not in tracks or (user_guid and user_guid != subscriber):
+            continue
+        if queue.full():
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(None)
+        else:
+            queue.put_nowait((event_id, track_id))
+
+
+def _record_playlist_library_save(guid: str, path: str, user_guid: str) -> None:
+    remember_media_path(guid, path, user_guid=user_guid)
+    if not is_online_guid(guid) or not _has_readable_download(
+        guid, CONF["online_library_dir"], user_guid=user_guid
+    ):
+        return
+    loop = _playlist_save_loop
+    if loop is not None and not loop.is_closed():
+        try:
+            loop.call_soon_threadsafe(_publish_playlist_library_save, guid, user_guid)
+        except RuntimeError:
+            # A simultaneous server shutdown must not fail a successful save.
+            pass
+
+
+async def _playlist_save_user(request: Request) -> str | None:
+    headers = copy_incoming_headers(request)
+    if not request.cookies.get("music-token") and not headers.get("authorization"):
+        return None
+    path = "/music/api/v1/user/me"
+    headers["authx"] = authx_header(path)
+    try:
+        response = await get_upstream_client(request.app).get(path, headers=headers, timeout=4)
+        payload = response.json()
+        if response.status_code != 200 or payload.get("code") != 0:
+            return None
+        data = payload.get("data") or {}
+        user = data.get("user") or data
+        guid = user.get("guid")
+        return guid if isinstance(guid, str) and guid not in ("", "shared") else None
+    except (httpx.HTTPError, AttributeError, ValueError):
+        return None
+
+
+@app.post(_PLAYLIST_SAVE_PATH + "/events")
+async def playlist_save_events(request: Request):
+    user_guid = await _playlist_save_user(request)
+    if user_guid is None:
+        return Response(status_code=401)
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > _PLAYLIST_SAVE_LIMIT * 36 + 64:
+            return Response(status_code=413)
+    try:
+        tracks = json.loads(body)
+    except (ValueError, UnicodeError):
+        return Response(status_code=400)
+    if (not isinstance(tracks, list) or not 0 < len(tracks) <= _PLAYLIST_SAVE_LIMIT
+            or any(not isinstance(item, str) or not _playlist_track_id.fullmatch(item) for item in tracks)):
+        return Response(status_code=400)
+    wanted = set(tracks)
+
+    async def stream():
+        if len(_playlist_save_listeners) >= 64:
+            return
+        queue = asyncio.Queue(maxsize=128)
+        _playlist_save_listeners[queue] = (user_guid, wanted)
+        cutoff = time.monotonic() - _PLAYLIST_SAVE_TTL
+        replay = [(event_id, track_id) for sent, event_id, track_id, _, owner in _playlist_save_events
+                  if sent >= cutoff and track_id in wanted and (not owner or owner == user_guid)]
+        try:
+            yield ": connected\n\n"
+            for event_id, track_id in replay:
+                yield _playlist_saved_message(event_id, track_id)
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if event is None:
+                    return
+                yield _playlist_saved_message(*event)
+        finally:
+            _playlist_save_listeners.pop(queue, None)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
+def _playlist_saved_message(event_id: str, track_id: str) -> str:
+    data = json.dumps({"eventId": event_id, "trackId": track_id}, separators=(",", ":"))
+    return f"event: track-saved\ndata: {data}\n\n"
+
+
+@app.get(_PLAYLIST_SAVE_PATH + "/status")
+async def playlist_save_status(request: Request, track_id: str, event_id: str):
+    user_guid = await _playlist_save_user(request)
+    if user_guid is None:
+        return Response(status_code=401)
+    cutoff = time.monotonic() - _PLAYLIST_SAVE_TTL
+    readable = False
+    for sent, published_id, published_track, guid, owner in reversed(_playlist_save_events):
+        if sent < cutoff:
+            break
+        if published_id == event_id and published_track == track_id and (not owner or owner == user_guid):
+            readable = await asyncio.to_thread(_has_readable_download, guid, CONF["online_library_dir"],
+                                               user_guid=owner)
+            break
+    return JSONResponse({"readable": readable}, headers={"Cache-Control": "no-store"})
+
+
+@app.api_route(_PLAYLIST_WEB_STATIC_PATH + _PLAYLIST_WEB_HOOK, methods=["GET", "HEAD"])
+async def playlist_web_cloud_hook():
+    if not _PLAYLIST_WEB_HOOK_FILE.is_file():
+        return Response(status_code=404)
+    return FileResponse(_PLAYLIST_WEB_HOOK_FILE, media_type="text/javascript",
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.api_route(_PLAYLIST_WEB_STATIC_PATH + _PLAYLIST_WEB_ASSET, methods=["GET", "HEAD"])
+async def playlist_web_asset(request: Request):
+    installed = Path("/var/apps/trim.music/target/static/assets") / _PLAYLIST_WEB_ASSET
+    try:
+        source = installed.read_bytes() if _PLAYLIST_WEB_HOOK_FILE.is_file() else b""
+    except OSError:
+        source = b""
+    if hashlib.sha256(source).hexdigest() != _PLAYLIST_WEB_SHA256:
+        return await forward_to_upstream(request, get_upstream_client(request.app))
+
+    # 通过歌单视图的 React effect 读状态，复用它现有的鉴权请求和查询缓存。
+    anchor = b"let W=U.tracks,ve=U.favorites"
+    hook = b"usePlaylistCloudRefresh(X.useEffect,c,e,B,H.data?.pages);"
+    source = source.replace(anchor, hook + anchor, 1)
+    dependency = f'import{{usePlaylistCloudRefresh}}from"./{_PLAYLIST_WEB_HOOK}";\n'.encode()
+    return Response(dependency + source, media_type="text/javascript",
+                    headers={"Cache-Control": "no-store"})
 
 
 # 官方端点取证：未拦截路径 -> 转发次数（仅内存，重启清零；用于首见告警与采样）

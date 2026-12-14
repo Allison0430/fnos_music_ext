@@ -148,7 +148,7 @@ def test_favorite_list_online_entry_matches_official_shape():
         assert rj["data"]["total"] == 2
         online_item = rj["data"]["list"][1]
         assert online_item["guid"] == fake_official_guid("online:migu:600908")
-        assert online_item["title"] == "稻香"
+        assert online_item["title"] == "☁️ 稻香"
         assert online_item["duration"] == 223000
         assert online_item["artists"][0]["name"] == "未知艺术家"
         assert online_item["album"]["name"] == "未知专辑"
@@ -249,7 +249,7 @@ def test_event_report_captures_payload_metadata():
         assert listed.status_code == 200
         rj = listed.json()
         entry = next(it for it in rj["data"]["list"] if it.get("guid") == fake_official_guid("online:kuwo:228908"))
-        assert entry["title"] == "晴天"
+        assert entry["title"] == "☁️ 晴天"
         assert entry["artists"][0]["name"] == "周杰伦"
         assert entry["duration"] == 269000
         assert entry["isFavorite"] is False
@@ -493,8 +493,8 @@ def test_history_entry_carries_favorite_state():
         assert resp.status_code == 200
         assert "online:" not in resp.text
         by_title = {it.get("title"): it for it in resp.json()["data"]["list"]}
-        assert by_title["稻香"]["isFavorite"] is True
-        assert by_title["晴天"]["isFavorite"] is False
+        assert by_title["☁️ 稻香"]["isFavorite"] is True
+        assert by_title["☁️ 晴天"]["isFavorite"] is False
 
 
 def test_wait_official_target_boot_race(tmp_path):

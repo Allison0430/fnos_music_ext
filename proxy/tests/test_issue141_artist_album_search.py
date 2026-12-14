@@ -116,7 +116,7 @@ def test_issue141_search_and_artist_detail_pages(monkeypatch):
         tracks = client.get("/music/api/v1/track/artist-detail/list", params={
             "artistGUID": artist_guid, "page": 1, "size": 20}).json()
         assert tracks["data"]["total"] == 1
-        assert tracks["data"]["list"][0]["title"] == "晴天"
+        assert tracks["data"]["list"][0]["title"] == "☁️ 晴天"
         assert tracks["data"]["list"][0]["artists"][0]["guid"] == artist_guid
         albums = client.get("/music/api/v1/album/artist-detail/list", params={
             "artistGUID": artist_guid, "page": 1, "size": 20}).json()
@@ -339,10 +339,10 @@ def test_artist_search_merges_complete_catalog_preserving_homonym_and_pages(merg
         track_path = "/music/api/v1/track/artist-detail/list"
         tracks = client.get(track_path, params={"artistGUID": artist_guid, "size": 3, "page": 2}).json()["data"]
         assert tracks["total"] == 1205
-        assert [row["title"] for row in tracks["list"]] == ["仅本地", "曲目丙 (Live)", "仅在线-0"]
+        assert [row["title"] for row in tracks["list"]] == ["仅本地", "☁️ 曲目丙 (Live)", "☁️ 仅在线-0"]
         tail = client.get(track_path, params={"artistGUID": artist_guid, "size": 200, "page": 7}).json()["data"]
         assert tail["total"] == 1205 and len(tail["list"]) == 5
-        assert tail["list"][-1]["title"] == "仅在线-1199"
+        assert tail["list"][-1]["title"] == "☁️ 仅在线-1199"
         albums = client.get("/music/api/v1/album/artist-detail/list", params={"artistGUID": artist_guid}).json()["data"]
         assert albums["total"] == 5
         assert [row["name"] for row in albums["list"]] == ["第一张", "第二张", "本地专辑", "第二张", "在线专辑"]
@@ -607,7 +607,8 @@ def test_issue141_artist_lists_keep_provider_page(monkeypatch, source, kind, fie
 
     assert data["total"] == 3
     assert data["sort"] == "createdAt"
-    assert [row[field] for row in data["list"]] == ["第 2 页"]
+    expected_title = "☁️ 第 2 页" if kind == "track" else "第 2 页"
+    assert [row[field] for row in data["list"]] == [expected_title]
     if kind == "track":
         for key in ("createdAt", "updatedAt"):
             assert type(data["list"][0][key]) is int
@@ -718,7 +719,7 @@ def test_issue141_lx_native_artist_and_album(monkeypatch):
         assert detail["data"]["trackCount"] == 3
         tracks = client.get("/music/api/v1/track/artist-detail/list", params={
             "artistGUID": artist_guid}).json()
-        assert tracks["data"]["list"][0]["title"] == "洛雪歌曲"
+        assert tracks["data"]["list"][0]["title"] == "☁️ 洛雪歌曲"
         albums = client.get("/music/api/v1/album/artist-detail/list", params={
             "artistGUID": artist_guid}).json()
         assert albums["data"]["list"][0]["name"] == "洛雪专辑"
@@ -728,7 +729,7 @@ def test_issue141_lx_native_artist_and_album(monkeypatch):
         album_guid = found["data"]["list"][0]["guid"]
         album = client.get("/music/api/v1/album/detail", params={"guid": album_guid}).json()
         assert album["data"]["name"] == "洛雪专辑"
-        assert album["data"]["tracks"][0]["title"] == "洛雪歌曲"
+        assert album["data"]["tracks"][0]["title"] == "☁️ 洛雪歌曲"
         album_tracks = client.get("/music/api/v1/track/album-detail/list", params={
             "albumGUID": album_guid}).json()
         assert album_tracks["data"]["total"] == 1

@@ -46,6 +46,8 @@
           <div class="nav-group-subs" id="nav-storage-subs" hidden>
             <button class="nav-item nav-sub" data-page="tee" type="button"><span>边听边存</span></button>
             <button class="nav-item nav-sub" data-page="dirs" type="button"><span>目录设置</span></button>
+            <button class="nav-item nav-sub" data-page="playlist-downloads" type="button"><span>歌单自动下载</span></button>
+            <button class="nav-item nav-sub" data-page="playlist-download-tasks" type="button"><span>下载任务</span></button>
           </div>
         </div>
         <div class="nav-group">
@@ -329,6 +331,20 @@
             </div>
           </div>
         </div>
+        <div class="card" id="sidebar-order">
+          <div class="card-title">飞牛音乐侧栏排序</div>
+          <div class="btn-row">
+            <select class="input grow" id="sidebar-order-user" aria-label="飞牛音乐用户">
+              <option value="">请选择飞牛音乐用户</option>
+            </select>
+            <button class="btn" type="button" id="sidebar-order-refresh">重新读取</button>
+          </div>
+          <p class="hint" id="sidebar-order-status" role="status">选择用户后，拖动把手或使用上下按钮调整位置。</p>
+          <ol id="sidebar-order-items" class="sidebar-order-items" aria-label="侧栏歌单"></ol>
+          <div class="btn-row" id="sidebar-order-actions" hidden>
+            <button class="btn primary" type="button" id="sidebar-order-save" disabled>保存顺序</button>
+          </div>
+        </div>
       </section>
       <!-- 高级：洛雪播放策略 -->
       <section class="page" id="page-lx">
@@ -357,8 +373,24 @@
         <div class="page-head">
           <div>
             <h2><span>搜索设置</span><button class="help-btn" type="button" data-help="search" aria-label="搜索设置帮助">?</button></h2>
-            <p class="page-sub">设置搜索翻页策略，日常使用保持默认即可。</p>
+            <p class="page-sub">设置在线歌曲标记和搜索翻页策略。</p>
           </div>
+        </div>
+        <div class="card">
+          <label class="field"><span>在线歌曲标记</span>
+            <input class="input" id="online-track-label" type="text" placeholder="留空隐藏"
+                   aria-describedby="online-track-label-hint">
+          </label>
+          <p id="online-track-label-hint" class="hint">未匹配到可读本地音频的在线歌曲会在歌名前显示这个标记。默认 ☁️，可填写符号或文字，留空隐藏。</p>
+          <div class="field">
+            <label for="online-library-dir">本地歌曲文件夹</label>
+            <div class="library-folder-control">
+              <input class="input" id="online-library-dir" type="text" placeholder="留空使用整个飞牛音乐曲库"
+                     aria-describedby="online-library-dir-hint">
+              <button class="btn" id="online-library-dir-pick" type="button" hidden>从 NAS 选择</button>
+            </div>
+          </div>
+          <p id="online-library-dir-hint" class="hint">指定文件夹后，仅该目录及子目录里的歌曲参与标记判断。手动放入的歌曲须先在飞牛音乐里扫描入库。</p>
         </div>
         <div class="card">
           <div class="card-title"><span>在线搜索与翻页策略</span><button class="help-btn" type="button" data-help="search" aria-label="搜索设置帮助">?</button></div>
@@ -589,6 +621,64 @@
         </div>
       </section>
 
+      <section class="page" id="page-playlist-downloads">
+        <h2>歌单自动下载</h2>
+        <div class="card">
+          <div class="card-title">选择歌单</div>
+          <p class="hint">在飞牛音乐中把在线歌曲加入已启用的歌单，歌曲就会下载到 NAS 曲库。设置只对之后加入的歌曲生效。</p>
+          <div class="playlist-download-toolbar">
+            <label class="field">
+              <span>飞牛音乐账号</span>
+              <select class="input" id="playlist-download-user" disabled>
+                <option value="">请选择账号</option>
+              </select>
+            </label>
+            <button class="btn" id="playlist-download-refresh" type="button">刷新歌单</button>
+          </div>
+          <div id="playlist-download-choices" class="playlist-download-choices" role="group" aria-label="自动下载的歌单" hidden></div>
+          <p class="hint" id="playlist-download-empty" hidden></p>
+          <div class="btn-row">
+            <button class="btn primary" id="playlist-download-save" type="button" disabled>保存设置</button>
+            <button class="btn" id="open-playlist-download-tasks" type="button">查看下载任务</button>
+            <span class="hint" id="playlist-download-status" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+        <div class="card">
+          <label class="switch-row">
+            <span>自动启用新建歌单<br><span class="sub">新建后，请在飞牛音乐打开歌单列表，再回这里刷新并勾选。</span></span>
+            <input class="playlist-download-switch" type="checkbox" role="switch" disabled title="待支持识别手动新建歌单后可开启">
+          </label>
+        </div>
+      </section>
+
+      <section class="page" id="page-playlist-download-tasks">
+        <div class="page-head">
+          <div>
+            <h2>下载任务</h2>
+            <p class="hint">查看从飞牛音乐歌单触发的 NAS 下载进度和结果。</p>
+          </div>
+          <button class="btn" id="playlist-tasks-refresh" type="button">刷新</button>
+        </div>
+        <input class="input playlist-task-search" id="playlist-tasks-search" type="search"
+               aria-label="搜索下载任务" placeholder="搜索歌名、歌手或歌单">
+        <p class="hint warning" id="playlist-tasks-error" role="status" hidden></p>
+        <div class="card playlist-task-card">
+          <div class="card-title"><span>进行中</span><span id="playlist-tasks-active-count" class="playlist-task-count"></span></div>
+          <p class="hint" id="playlist-tasks-active-empty">正在读取下载任务…</p>
+          <ul id="playlist-tasks-active" class="playlist-task-list" hidden></ul>
+        </div>
+        <div class="card playlist-task-card">
+          <div class="card-title"><span>最近结果</span><span id="playlist-tasks-recent-count" class="playlist-task-count"></span></div>
+          <p class="hint" id="playlist-tasks-recent-empty">正在读取下载任务…</p>
+          <ul id="playlist-tasks-recent" class="playlist-task-list" hidden></ul>
+          <div class="playlist-task-pagination" id="playlist-tasks-pagination" role="group" aria-label="最近结果分页" hidden>
+            <button class="btn small" id="playlist-tasks-prev" type="button" disabled>上一页</button>
+            <span class="muted" id="playlist-tasks-page" aria-live="polite"></span>
+            <button class="btn small" id="playlist-tasks-next" type="button" disabled>下一页</button>
+          </div>
+        </div>
+      </section>
+
       <!-- 高级：大模型 -->
       <section class="page" id="page-llm">
         <div class="page-head">
@@ -731,6 +821,8 @@
       <div class="bottom-sub-menu" id="bottom-storage-menu" role="menu" hidden>
         <button class="bottom-sub-item" data-page="tee" role="menuitem" type="button">边听边存</button>
         <button class="bottom-sub-item" data-page="dirs" role="menuitem" type="button">目录设置</button>
+        <button class="bottom-sub-item" data-page="playlist-downloads" role="menuitem" type="button">歌单自动下载</button>
+        <button class="bottom-sub-item" data-page="playlist-download-tasks" role="menuitem" type="button">下载任务</button>
       </div>
     </div>
     <div class="bottom-nav-group">

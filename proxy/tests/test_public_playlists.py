@@ -320,7 +320,7 @@ def test_playlist_list_detail_tracks_and_readonly():
         assert resp.status_code == 200
         data = resp.json()["data"]
         assert data["total"] == 2
-        assert data["list"][0]["title"].startswith("[VIP] 晴天")
+        assert data["list"][0]["title"] == "☁️ [VIP] 晴天"
         assert not str(data["list"][0]["guid"]).startswith("online:")
 
         for path in ("/music/api/v1/playlist/add-track", "/music/api/v1/playlist/remove-track"):

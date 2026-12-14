@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from collections.abc import Callable
 
 logger = logging.getLogger("fnmusic_proxy.localmatch")
 
@@ -53,13 +54,15 @@ def split_artist_set(value: str) -> frozenset[str]:
     return frozenset(name for name in (title_key(p) for p in parts) if name)
 
 
-_CANDIDATE_SQL = """
+_LIBRARY_ARTIST_NAMES = """
+    (SELECT GROUP_CONCAT(a.name, char(31))
+       FROM track_artist ta JOIN artist a ON a.id = ta.artist_id
+      WHERE ta.track_id = t.id)
+"""
+_CANDIDATE_SQL = f"""
     SELECT t.id, t.guid, t.title, t.duration_ms,
-           af.path, af.size, af.suffix,
-           al.name AS album,
-           (SELECT GROUP_CONCAT(a.name, char(31))
-              FROM track_artist ta JOIN artist a ON a.id = ta.artist_id
-             WHERE ta.track_id = t.id) AS artist_values
+           af.path, af.size, af.suffix, al.name AS album,
+           {_LIBRARY_ARTIST_NAMES} AS artist_values
       FROM track t
       JOIN audio_file af ON af.id = t.audio_file_id
       LEFT JOIN album al ON al.id = t.album_id
@@ -69,7 +72,15 @@ _CANDIDATE_SQL = """
        AND t.is_cue = 0
        AND af.is_physical_file_deleted = 0
 """
-
+_DISPLAY_CANDIDATE_SQL = f"""
+    SELECT t.title, {_LIBRARY_ARTIST_NAMES}, af.path
+      FROM track t
+      JOIN audio_file af ON af.id = t.audio_file_id
+     WHERE wanted_title(t.title)
+       AND COALESCE(t.is_audio_file_deleted, 0) = 0
+       AND COALESCE(t.is_admin_deleted, 0) = 0
+       AND COALESCE(af.is_physical_file_deleted, 0) = 0
+"""
 
 def _readable_audio_file(path: str) -> tuple[int, float] | None:
     """文件在盘、非空且可读才可用；返回 (size, mtime) 指纹。"""
@@ -144,6 +155,35 @@ def resolve_in_library(db_path: str, title: str, artist: str, album: str = "") -
         return _select_candidate(rows, needle_title, needle_artists, album)
     finally:
         con.close()
+
+
+def readable_library_tracks(
+    db_path: str, wanted: set[tuple[str, frozenset[str]]],
+    *, accepts_path: Callable[[str], bool] | None = None,
+) -> set[tuple[str, frozenset[str]]]:
+    """Find readable library matches for a response in one read-only scan.
+
+    CUE tracks count for display if their backing audio is readable. The
+    playback matcher still handles only files it can serve as a whole track.
+    """
+    if not wanted or not db_path or not os.path.exists(db_path):
+        return set()
+    titles = {title for title, _ in wanted}
+    found = set()
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)
+        try:
+            con.create_function("wanted_title", 1, lambda value: title_key(value) in titles, deterministic=True)
+            for title, artists, path in con.execute(_DISPLAY_CANDIDATE_SQL):
+                key = (title_key(title), split_artist_set(artists))
+                if (key in wanted and key not in found and path
+                        and (accepts_path is None or accepts_path(path)) and _readable_audio_file(path)):
+                    found.add(key)
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        logger.debug("library display match unavailable: %s", type(exc).__name__)
+    return found
 
 
 def resolve_guid(guid: str, needle_fn, db_path: str) -> "dict | None":

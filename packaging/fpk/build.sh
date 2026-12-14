@@ -112,6 +112,7 @@ rsync -a --delete \
     --exclude='fnmusic-logs-*-????????.zip' --exclude='logs/' --exclude='/logs' \
     --exclude='*.part' --exclude='.DS_Store' \
     --exclude='cache/' --exclude='sources-data/' --exclude='backup/' \
+    --exclude='/config/sidebar-order/' --exclude='/.webui_jobs.db*' \
     --exclude='musicbox-data/' --exclude='musicbox-service/' --exclude='musicdl_outputs/' \
     --exclude='recommend_cache/' --exclude='public_playlists_cache/' --exclude='play_history/' \
     --exclude='online_favorites/' --exclude='online_favorites.json' \

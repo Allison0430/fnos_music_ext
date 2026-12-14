@@ -510,7 +510,9 @@ def _maintenance_request(method="POST", path="/api/maintenance/cleanup",
 
 
 @pytest.mark.parametrize("admin", ["false", "", "1"])
-@pytest.mark.parametrize("path", ["/api/maintenance/cleanup", "/api/maintenance/music-users"])
+@pytest.mark.parametrize("path", [
+    "/api/maintenance/cleanup", "/api/maintenance/music-users", "/api/maintenance/sidebar-order",
+])
 def test_maintenance_requires_admin(tmp_path, admin, path):
     sock = _start_gateway(tmp_path, 1)
     data = _request(sock, _maintenance_request(admin=admin, path=path))

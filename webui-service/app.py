@@ -255,6 +255,8 @@ SCHEMA: dict[str, dict] = {
     "FNMUSIC_SEARCH_DEEP_PAGE": {"kind": "bool", "default": "true", "group": "search", "reload": "hot", "label": "搜索深分页"},
     "FNMUSIC_SEARCH_DEEP_MAX_PAGES": {"kind": "int", "default": "10", "min": 1, "max": 50, "group": "search", "reload": "hot", "label": "深分页页数上限"},
     "FNMUSIC_WEB_SEARCH_RESULT_LIMIT": {"kind": "int", "default": "50", "min": 1, "max": 200, "strict": True, "group": "search", "reload": "hot", "label": "Web 搜索结果数量"},
+    "FNMUSIC_ONLINE_TRACK_LABEL": {"kind": "str", "default": "☁️", "group": "search", "reload": "hot", "label": "在线歌曲标记"},
+    "FNMUSIC_ONLINE_LIBRARY_DIR": {"kind": "dir", "default": "", "group": "search", "reload": "hot", "label": "本地歌曲文件夹"},
     "FNMUSIC_NETEASE_MY_PLAYLISTS": {"kind": "bool", "default": "false", "group": "source", "reload": "hot", "label": "网易账号歌单"},
     "FNMUSIC_NETEASE_PLAYLIST_RESIDENT": {"kind": "bool", "default": "false", "group": "source", "reload": "hot", "label": "网易云歌单常驻"},
 }
@@ -1096,6 +1098,13 @@ def _normalize_lx_source_order(raw) -> str:
 
 
 def _normalize_value(key: str, raw) -> str:
+    if key == "FNMUSIC_ONLINE_TRACK_LABEL":
+        if not isinstance(raw, str) or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", raw):
+            raise ValueError("在线歌曲标记须为单行文字或符号")
+        label = raw.strip()
+        if len(label) > 24:
+            raise ValueError("在线歌曲标记最多 24 个字符")
+        return label
     if key == "LX_SOURCE_LIST":
         return _normalize_lx_source_list(raw)
     if key == "FNMUSIC_LX_SOURCE_ORDER":
@@ -2860,6 +2869,20 @@ async def api_maintenance_music_users():
     raise HTTPException(status_code=501, detail="直连模式不支持读取飞牛音乐用户，请在飞牛桌面内打开管理台")
 
 
+@app.post("/api/maintenance/sidebar-order")
+async def api_maintenance_sidebar_order(request: Request):
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="侧栏排序参数无效") from None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="侧栏排序参数无效")
+    result = await _try_maintenance_socket("POST", "/api/maintenance/sidebar-order", body)
+    if result is not None:
+        return result
+    raise HTTPException(status_code=501, detail="请在飞牛桌面内打开管理台")
+
+
 @app.get("/api/maintenance/user-storage")
 async def api_maintenance_user_storage():
     """读取各用户有效目录和最近扫描状态。"""
@@ -2910,6 +2933,28 @@ async def api_maintenance_scan_user(request: Request):
     if result is not None:
         return result
     raise HTTPException(status_code=501, detail="直连模式不支持按用户扫描，请在飞牛桌面内打开管理台")
+
+
+@app.get("/api/maintenance/playlist-download-tasks")
+async def api_maintenance_playlist_download_tasks():
+    result = await _try_maintenance_socket("GET", "/api/maintenance/playlist-download-tasks")
+    if result is not None:
+        return result
+    raise HTTPException(status_code=503, detail="下载任务服务不可用，请从飞牛桌面打开管理台")
+
+
+@app.get("/api/maintenance/playlist-downloads")
+@app.post("/api/maintenance/playlist-downloads")
+async def api_maintenance_playlist_downloads(request: Request):
+    path = "/api/maintenance/playlist-downloads"
+    try:
+        body = await request.json() if request.method == "POST" else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="歌单设置格式无效") from exc
+    result = await _try_maintenance_socket(request.method, path, body)
+    if result is not None:
+        return result
+    raise HTTPException(status_code=503, detail="歌单设置服务不可用，请从飞牛桌面打开管理台")
 
 
 @app.get("/api/maintenance/organize")

@@ -413,7 +413,7 @@ function switchPage(page) {
   $$(".page").forEach((el) => el.classList.toggle("active", el.id === "page-" + page));
   $$("[data-page]").forEach((el) => el.classList.toggle("active", el.dataset.page === page));
 
-  const isStorageSub = page === "tee" || page === "dirs";
+  const isStorageSub = ["tee", "dirs", "playlist-downloads", "playlist-download-tasks"].includes(page);
   const isAdvancedSub = page === "llm" || page === "lx" || page === "search";
   const isExperimentalSub = page === "exp-direct" || page === "exp-musicdl-search" || page === "exp-layout" || page === "exp-cleanup";
 
@@ -441,6 +441,10 @@ function switchPage(page) {
     setLlmUsageActive(page === "llm");
   }
 
+  if (page === "playlist-downloads" && !playlistDownloadState.loaded) loadPlaylistDownloads();
+  if (page === "quality" && !sidebarOrder.usersLoaded) void loadSidebarOrderUsers();
+  if (page === "playlist-download-tasks") loadPlaylistDownloadTasks();
+  else clearTimeout(playlistTaskRefreshTimer);
   if (page === "about") loadAbout().catch((exc) => { $("#about-logs").textContent = "加载失败：" + exc.message; });
 }
 
@@ -809,6 +813,13 @@ function applyConfigToForm() {
   const webLimitEl = $("#search-web-limit");
   webLimitEl.disabled = !configSchema.FNMUSIC_WEB_SEARCH_RESULT_LIMIT;
   webLimitEl.value = v.FNMUSIC_WEB_SEARCH_RESULT_LIMIT || "50";
+  const onlineLabelEl = $("#online-track-label");
+  onlineLabelEl.disabled = !configSchema.FNMUSIC_ONLINE_TRACK_LABEL;
+  onlineLabelEl.value = v.FNMUSIC_ONLINE_TRACK_LABEL ?? "☁️";
+  const onlineLibraryEl = $("#online-library-dir");
+  onlineLibraryEl.disabled = !configSchema.FNMUSIC_ONLINE_LIBRARY_DIR;
+  $("#online-library-dir-pick").disabled = onlineLibraryEl.disabled;
+  onlineLibraryEl.value = v.FNMUSIC_ONLINE_LIBRARY_DIR ?? "";
   $("#netease-my-playlists").checked = v.FNMUSIC_NETEASE_MY_PLAYLISTS === "true";
   $("#netease-playlist-resident").checked = v.FNMUSIC_NETEASE_PLAYLIST_RESIDENT === "true";
   $("#lx-url").value = "";
@@ -909,6 +920,10 @@ function collectConfig() {
     FNMUSIC_SEARCH_DEEP_MAX_PAGES: parseInt($("#search-deep-max").value || "10", 10) || 10,
     ...(configSchema.FNMUSIC_WEB_SEARCH_RESULT_LIMIT
       ? { FNMUSIC_WEB_SEARCH_RESULT_LIMIT: webSearchLimitNumber() } : {}),
+    ...(configSchema.FNMUSIC_ONLINE_TRACK_LABEL
+      ? { FNMUSIC_ONLINE_TRACK_LABEL: $("#online-track-label").value.trim() } : {}),
+    ...(configSchema.FNMUSIC_ONLINE_LIBRARY_DIR
+      ? { FNMUSIC_ONLINE_LIBRARY_DIR: $("#online-library-dir").value.trim() } : {}),
     FNMUSIC_NETEASE_MY_PLAYLISTS: $("#netease-my-playlists").checked,
     FNMUSIC_NETEASE_PLAYLIST_RESIDENT: $("#netease-playlist-resident").checked,
     LX_SOURCE_LIST: JSON.stringify(lxSourceList),
@@ -1416,6 +1431,151 @@ $("#platform-test-disable-all").addEventListener("click", () => {
   renderPlatformTestTable(platformTestJob ? platformTestJob.results : []);
   markDirty("已停用全部平台");
 });
+
+/* -------------------------------------------------------------- 飞牛音乐侧栏排序 */
+const sidebarOrderApi = "/api/maintenance/sidebar-order";
+const sidebarOrder = { usersLoaded: false, sequence: 0, items: [], revision: null, dirty: false, busy: false, drag: null };
+const requestSidebarOrder = body => api(sidebarOrderApi, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+}, 10000);
+
+function renderSidebarOrder() {
+  const box = $("#sidebar-order-items");
+  if (!box) return;
+  const { items, dirty, busy } = sidebarOrder;
+  $("#sidebar-order-user").disabled = busy;
+  $("#sidebar-order-refresh").disabled = busy;
+  $("#sidebar-order-actions").hidden = !items.length;
+  $("#sidebar-order-save").disabled = !dirty || busy;
+  box.innerHTML = items.map((item, index) => `
+    <li class="sidebar-order-item" data-sidebar-index="${index}">
+      <button class="btn icon-btn sidebar-order-handle" type="button" data-sidebar-handle="${index}"
+        aria-label="拖动「${escapeHtml(item.name)}」" ${busy ? "disabled" : ""}>⠿</button>
+      <span class="sidebar-order-name">${escapeHtml(item.name)}</span>
+      <label class="sidebar-order-visibility"><input type="checkbox" data-sidebar-visible="${index}"
+        aria-label="显示「${escapeHtml(item.name)}」" ${item.visible ? "checked" : ""} ${busy ? "disabled" : ""}>显示</label>
+      <button class="btn small" type="button" data-sidebar-up="${index}" aria-label="上移「${escapeHtml(item.name)}」" ${!index || busy ? "disabled" : ""}>↑</button>
+      <button class="btn small" type="button" data-sidebar-down="${index}" aria-label="下移「${escapeHtml(item.name)}」" ${index === items.length - 1 || busy ? "disabled" : ""}>↓</button>
+    </li>`).join("");
+}
+
+function moveSidebarOrder(from, to, focus = "handle") {
+  if (sidebarOrder.busy || from === to || !sidebarOrder.items[to]) return;
+  const [item] = sidebarOrder.items.splice(from, 1);
+  sidebarOrder.items.splice(to, 0, item);
+  sidebarOrder.dirty = true;
+  renderSidebarOrder();
+  const button = $(`[data-sidebar-${focus}="${to}"]`);
+  (button?.disabled ? $(`[data-sidebar-handle="${to}"]`) : button)?.focus();
+}
+
+async function loadSidebarOrderUsers() {
+  const user = $("#sidebar-order-user");
+  if (!user || sidebarOrder.busy) return;
+  sidebarOrder.busy = true;
+  renderSidebarOrder();
+  try {
+    const data = await api("/api/maintenance/music-users");
+    if (!Array.isArray(data.users)) throw new Error("无法读取飞牛音乐用户");
+    const selected = user.value || (data.users.length === 1 ? data.users[0].guid : "");
+    user.innerHTML = '<option value="">请选择飞牛音乐用户</option>' + data.users.map(account =>
+      `<option value="${escapeHtml(account.guid)}">${escapeHtml(account.name || account.guid)}</option>`).join("");
+    user.value = data.users.some(account => account.guid === selected) ? selected : "";
+    sidebarOrder.usersLoaded = true;
+  } catch (error) {
+    $("#sidebar-order-status").textContent = error.message;
+    return;
+  } finally {
+    sidebarOrder.busy = false;
+    renderSidebarOrder();
+  }
+  await loadSidebarOrder();
+}
+
+async function loadSidebarOrder() {
+  const sequence = ++sidebarOrder.sequence;
+  const user = $("#sidebar-order-user").value;
+  const status = $("#sidebar-order-status");
+  Object.assign(sidebarOrder, { items: [], dirty: false, revision: null });
+  renderSidebarOrder();
+  if (!user) {
+    status.textContent = "请选择飞牛音乐用户。";
+    return;
+  }
+  status.textContent = "正在读取侧栏歌单…";
+  try {
+    const data = await requestSidebarOrder({ user_guid: user });
+    if (sequence !== sidebarOrder.sequence) return;
+    Object.assign(sidebarOrder, { items: data.items, revision: data.revision });
+    status.textContent = data.items.length
+      ? "拖动把手或使用上下按钮调整位置。保存后刷新飞牛音乐。"
+      : "请用该账号打开飞牛音乐加载侧栏，再点「重新读取」。";
+  } catch (error) {
+    if (sequence === sidebarOrder.sequence) status.textContent = error.message;
+  }
+  if (sequence === sidebarOrder.sequence) renderSidebarOrder();
+}
+
+async function saveSidebarOrder() {
+  const { items, revision } = sidebarOrder;
+  if (!revision || sidebarOrder.busy || !sidebarOrder.dirty) return;
+  sidebarOrder.busy = true;
+  renderSidebarOrder();
+  const status = $("#sidebar-order-status");
+  try {
+    const data = await requestSidebarOrder({
+      user_guid: $("#sidebar-order-user").value, revision,
+      ids: items.map(item => item.id), hidden: items.filter(item => !item.visible).map(item => item.id),
+    });
+    Object.assign(sidebarOrder, { items: data.items, revision: data.revision, dirty: false });
+    status.textContent = "已保存。刷新飞牛音乐即可查看新顺序。";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    sidebarOrder.busy = false;
+    renderSidebarOrder();
+  }
+}
+
+$("#sidebar-order-user")?.addEventListener("change", loadSidebarOrder);
+$("#sidebar-order-refresh")?.addEventListener("click", loadSidebarOrderUsers);
+$("#sidebar-order-save")?.addEventListener("click", saveSidebarOrder);
+const sidebarOrderBox = $("#sidebar-order-items");
+sidebarOrderBox?.addEventListener("click", event => {
+  const { sidebarUp, sidebarDown } = event.target.dataset;
+  if (sidebarUp !== undefined) moveSidebarOrder(Number(sidebarUp), Number(sidebarUp) - 1, "up");
+  if (sidebarDown !== undefined) moveSidebarOrder(Number(sidebarDown), Number(sidebarDown) + 1, "down");
+});
+sidebarOrderBox?.addEventListener("change", event => {
+  const item = sidebarOrder.items[event.target.dataset.sidebarVisible];
+  if (!item || sidebarOrder.busy) return;
+  item.visible = event.target.checked;
+  sidebarOrder.dirty = true;
+  $("#sidebar-order-save").disabled = false;
+});
+sidebarOrderBox?.addEventListener("pointerdown", event => {
+  const handle = event.target.closest("[data-sidebar-handle]");
+  if (!handle || event.button !== 0 || sidebarOrder.busy) return;
+  handle.setPointerCapture(event.pointerId);
+  sidebarOrder.drag = { pointer: event.pointerId, from: Number(handle.dataset.sidebarHandle) };
+});
+sidebarOrderBox?.addEventListener("pointermove", event => {
+  if (sidebarOrder.drag?.pointer !== event.pointerId) return;
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-sidebar-index]");
+  sidebarOrderBox.querySelector(".is-drop-target")?.classList.remove("is-drop-target");
+  if (row && sidebarOrderBox.contains(row)) row.classList.add("is-drop-target");
+});
+function finishSidebarDrag(event) {
+  const drag = sidebarOrder.drag;
+  if (!drag || drag.pointer !== event.pointerId) return;
+  sidebarOrder.drag = null;
+  const row = sidebarOrderBox.querySelector(".is-drop-target");
+  row?.classList.remove("is-drop-target");
+  if (row && event.type === "pointerup") moveSidebarOrder(drag.from, Number(row.dataset.sidebarIndex));
+}
+sidebarOrderBox?.addEventListener("pointerup", finishSidebarDrag);
+sidebarOrderBox?.addEventListener("pointercancel", finishSidebarDrag);
+sidebarOrderBox?.addEventListener("lostpointercapture", finishSidebarDrag);
 
 /* -------------------------------------------------------------- 公共歌单 */
 const PUBLIC_PROVIDER_OPTIONS = [
@@ -3644,6 +3804,28 @@ async function authorizeDir(path) {
   } catch (_) { /* 忽略 */ }
 }
 
+async function pickNasDirectory(label) {
+  const sdk = await loadTrimSdk();
+  if (!sdk) {
+    toast("当前环境不支持 NAS 目录选择，请直接粘贴路径", "fail");
+    return "";
+  }
+  try {
+    const result = await sdk.pickUserFile({
+      directory: true,
+      title: "选择" + label,
+      okText: "选择",
+      sidebarGroup: ["myFiles", "otherShare", "favorites"],
+    });
+    const path = result?.data?.[0] || "";
+    if (path) _authorizedDirs.add(path);
+    return path;
+  } catch (exc) {
+    toast("NAS 目录选择失败：" + exc.message, "fail");
+    return "";
+  }
+}
+
 function bindDirField(field) {
   const input = $(field.input);
   let timer = null;
@@ -3661,26 +3843,19 @@ function bindDirField(field) {
   };
   input.addEventListener("input", schedule);
   $(field.pick).addEventListener("click", async () => {
-    const sdk = await loadTrimSdk();
-    if (!sdk) { toast("当前环境不支持 NAS 目录选择（直连 8774 时请直接粘贴路径）", "fail"); return; }
-    try {
-      const result = await sdk.pickUserFile({
-        directory: true, // 目录授权只支持单选（官方文档：multiple 也会按单目录处理）
-        title: "选择" + field.label,
-        okText: "选择",
-        sidebarGroup: ["myFiles", "otherShare", "favorites"],
-      });
-      const paths = (result && result.data) || [];
-      if (!paths.length) return;
-      input.value = paths[0];
-      _authorizedDirs.add(paths[0]); // 选择器选中即完成授权
-      schedule();
-    } catch (exc) {
-      toast("NAS 目录选择失败：" + exc.message, "fail");
-    }
+    const path = await pickNasDirectory(field.label);
+    if (!path) return;
+    input.value = path;
+    schedule();
   });
 }
 DIR_FIELDS.forEach(bindDirField);
+$("#online-library-dir-pick").addEventListener("click", async () => {
+  const path = await pickNasDirectory("本地歌曲文件夹");
+  if (!path) return;
+  $("#online-library-dir").value = path;
+  markDirty();
+});
 
 (async function detectNasPicker() {
   // 桌面网关路径下才尝试加载 SDK；探测失败（直连 8774）保持隐藏
@@ -3690,13 +3865,14 @@ DIR_FIELDS.forEach(bindDirField);
     const sdk = await loadTrimSdk();
     if (sdk) {
       $("#lx-pick").hidden = false;
+      $("#online-library-dir-pick").hidden = false;
       DIR_FIELDS.forEach((f) => { $(f.pick).hidden = false; });
     }
   }
 })();
 
 /* -------------------------------------------------------------- 表单脏标记 */
-["#tee-max", "#llm-base", "#llm-key", "#llm-model", "#liked-refresh-hours", "#liked-size", "#search-timeout", "#search-deep-max", "#search-web-limit", "#bind-timeout", "#handoff-max", "#scan-path", "#lx-resolver-timeout", "#lx-url-timeout", "#lx-probe-timeout"].forEach((sel) =>
+["#tee-max", "#llm-base", "#llm-key", "#llm-model", "#liked-refresh-hours", "#liked-size", "#search-timeout", "#search-deep-max", "#search-web-limit", "#online-track-label", "#online-library-dir", "#bind-timeout", "#handoff-max", "#scan-path", "#lx-resolver-timeout", "#lx-url-timeout", "#lx-probe-timeout"].forEach((sel) =>
   $(sel).addEventListener("input", () => markDirty()));
 ["#llm-liked", "#llm-daily"].forEach((sel) => $(sel).addEventListener("change", () => {
   updateLlmLikedSettings();
@@ -4864,6 +5040,229 @@ $("#organize-cancel-btn").addEventListener("click", closeOrganizeModal);
 $("#organize-confirm-btn").addEventListener("click", startOrganize);
 $("#organize-modal").addEventListener("click", (ev) => {
   if (ev.target === ev.currentTarget) closeOrganizeModal();
+});
+
+const playlistDownloadPath = "/api/maintenance/playlist-downloads";
+const playlistDownloadState = { users: [], loaded: false, pending: false };
+
+function renderPlaylistDownloads() {
+  const account = $("#playlist-download-user");
+  const list = $("#playlist-download-choices");
+  const empty = $("#playlist-download-empty");
+  const playlists = playlistDownloadState.users.find((user) => user.guid === account.value)?.playlists || [];
+  list.replaceChildren(...playlists.map((playlist) => {
+    const row = document.createElement("label");
+    const checkbox = document.createElement("input");
+    const name = document.createElement("span");
+    checkbox.type = "checkbox";
+    checkbox.value = playlist.guid;
+    checkbox.checked = playlist.enabled;
+    name.textContent = playlist.name;
+    row.append(checkbox, name);
+    return row;
+  }));
+  list.hidden = !playlists.length;
+  empty.hidden = !!playlists.length;
+  empty.textContent = account.value
+    ? "还没有同步到歌单。先在飞牛音乐打开歌单列表，再回来刷新。"
+    : "当前没有可用的飞牛音乐账号。";
+  $("#playlist-download-save").disabled = !playlists.length;
+}
+
+function setPlaylistDownloadPending(pending) {
+  playlistDownloadState.pending = pending;
+  $("#playlist-download-refresh").disabled = pending;
+  $("#playlist-download-user").disabled = pending || !playlistDownloadState.users.length;
+  $("#playlist-download-save").disabled = pending || $("#playlist-download-choices").hidden;
+  $("#playlist-download-choices").querySelectorAll("input").forEach((input) => { input.disabled = pending; });
+}
+
+async function loadPlaylistDownloads() {
+  if (playlistDownloadState.pending) return;
+  setPlaylistDownloadPending(true);
+  const status = $("#playlist-download-status");
+  status.textContent = "正在读取歌单…";
+  try {
+    const account = $("#playlist-download-user");
+    const selected = account.value;
+    const result = await api(playlistDownloadPath, undefined, 15000);
+    playlistDownloadState.users = result.users;
+    account.replaceChildren(...result.users.map((user) => new Option(user.name || user.guid, user.guid)));
+    if (result.users.some((user) => user.guid === selected)) account.value = selected;
+    playlistDownloadState.loaded = true;
+    renderPlaylistDownloads();
+    status.textContent = "";
+  } catch (error) {
+    status.textContent = "读取失败：" + error.message;
+  } finally {
+    setPlaylistDownloadPending(false);
+  }
+}
+
+async function savePlaylistDownloads() {
+  if (playlistDownloadState.pending) return;
+  const userGuid = $("#playlist-download-user").value;
+  const selected = [...$("#playlist-download-choices").querySelectorAll("input:checked")].map((input) => input.value);
+  const status = $("#playlist-download-status");
+  setPlaylistDownloadPending(true);
+  status.textContent = "正在保存…";
+  try {
+    const result = await api(playlistDownloadPath, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_guid: userGuid, playlist_guids: selected }),
+    }, 15000);
+    const user = playlistDownloadState.users.find((item) => item.guid === userGuid);
+    user.playlists.forEach((playlist) => { playlist.enabled = result.enabled.includes(playlist.guid); });
+    status.textContent = "已保存，启用 " + result.enabled.length + " 个歌单";
+  } catch (error) {
+    status.textContent = "保存失败：" + error.message;
+  } finally {
+    setPlaylistDownloadPending(false);
+  }
+}
+
+$("#playlist-download-user")?.addEventListener("change", () => {
+  $("#playlist-download-status").textContent = "";
+  renderPlaylistDownloads();
+});
+$("#playlist-download-refresh")?.addEventListener("click", loadPlaylistDownloads);
+$("#playlist-download-save")?.addEventListener("click", savePlaylistDownloads);
+
+const playlistTaskLabels = {
+  preparing: "准备中",
+  downloading: "下载中",
+  saving: "写入曲库",
+  saved: "已保存",
+  existing: "本地已有",
+  failed: "失败",
+};
+const playlistTaskTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+});
+let playlistTaskRefreshTimer;
+let playlistTaskLoading = false;
+const PLAYLIST_TASKS_PAGE_SIZE = 20;
+let playlistTasks = null;
+let playlistTaskRecent = [];
+let playlistTaskSearch = "";
+let playlistTaskPage = 1;
+
+function playlistTaskBytes(bytes) {
+  if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
+  return bytes + " B";
+}
+
+function playlistTaskRow(task) {
+  const label = playlistTaskLabels[task.state] || "状态未知";
+  const time = playlistTaskTime.format(new Date((task.finished_at || task.started_at) * 1000));
+  const byline = [task.artist, "歌单 · " + task.playlists.join("、"), time].filter(Boolean).join("  ·  ");
+  let detail = task.message ? '<p class="hint playlist-task-detail">' + escapeHtml(task.message) + "</p>" : "";
+  if (task.state === "downloading") {
+    const bytes = playlistTaskBytes(task.bytes_done);
+    if (task.bytes_total > 0) {
+      const percent = Math.min(100, Math.floor(task.bytes_done * 100 / task.bytes_total));
+      detail = '<div class="playlist-task-progress"><progress max="100" value="' + percent +
+        '" aria-label="歌曲下载进度"></progress><span>' + percent + '%</span></div>' +
+        '<p class="hint playlist-task-detail">' + bytes + " / " + playlistTaskBytes(task.bytes_total) + "</p>";
+    } else {
+      detail = '<p class="hint playlist-task-detail">已下载 ' + bytes + "</p>";
+    }
+  }
+  const row = document.createElement("li");
+  row.className = "playlist-task-row";
+  row.innerHTML = '<div class="playlist-task-row-head"><div><div class="playlist-task-title">' +
+    escapeHtml(task.title) + '</div><div class="playlist-task-byline">' + escapeHtml(byline) + '</div></div>' +
+    '<span class="playlist-task-badge is-' + (Object.hasOwn(playlistTaskLabels, task.state) ? task.state : "unknown") +
+    '">' + label + "</span></div>" + detail;
+  return row;
+}
+
+function renderPlaylistTaskGroup(group, records, total = records.length) {
+  const list = $("#playlist-tasks-" + group);
+  const empty = $("#playlist-tasks-" + group + "-empty");
+  list.replaceChildren(...records.map(playlistTaskRow));
+  list.hidden = !records.length;
+  empty.hidden = !!records.length;
+  empty.textContent = playlistTaskSearch
+    ? "没有符合搜索条件的任务。"
+    : group === "active" ? "目前没有进行中的下载。" : "暂无下载结果。";
+  $("#playlist-tasks-" + group + "-count").textContent = total ? total + " 首" : "";
+}
+
+function renderPlaylistTaskRecent() {
+  const total = playlistTaskRecent.length;
+  const pages = Math.max(1, Math.ceil(total / PLAYLIST_TASKS_PAGE_SIZE));
+  playlistTaskPage = Math.min(pages, Math.max(1, playlistTaskPage));
+  const first = (playlistTaskPage - 1) * PLAYLIST_TASKS_PAGE_SIZE;
+  renderPlaylistTaskGroup("recent", playlistTaskRecent.slice(first, first + PLAYLIST_TASKS_PAGE_SIZE), total);
+  const pageLabel = $("#playlist-tasks-page");
+  const label = "第 " + playlistTaskPage + " / " + pages + " 页";
+  if (pageLabel.textContent !== label) pageLabel.textContent = label;
+  $("#playlist-tasks-pagination").hidden = pages === 1;
+  $("#playlist-tasks-prev").disabled = playlistTaskPage === 1;
+  $("#playlist-tasks-next").disabled = playlistTaskPage === pages;
+}
+
+function renderPlaylistDownloadTasks() {
+  if (playlistTasks === null) return;
+  const keywords = playlistTaskSearch.split(/\s+/).filter(Boolean);
+  const matches = playlistTasks.filter((task) => {
+    const fields = [task.title, task.artist, ...task.playlists].map(
+      (field) => String(field ?? "").normalize("NFKC").toLowerCase()
+    );
+    return keywords.every((word) => fields.some((field) => field.includes(word)));
+  });
+  renderPlaylistTaskGroup("active", matches.filter((task) => !task.finished_at));
+  playlistTaskRecent = matches.filter((task) => task.finished_at);
+  renderPlaylistTaskRecent();
+}
+
+async function loadPlaylistDownloadTasks() {
+  clearTimeout(playlistTaskRefreshTimer);
+  if (playlistTaskLoading || currentPage !== "playlist-download-tasks") return;
+  playlistTaskLoading = true;
+  const status = $("#playlist-tasks-error");
+  const refresh = $("#playlist-tasks-refresh");
+  refresh.disabled = true;
+  try {
+    const { tasks } = await api("/api/maintenance/playlist-download-tasks", undefined, 10000);
+    playlistTasks = tasks;
+    renderPlaylistDownloadTasks();
+    status.hidden = true;
+  } catch (error) {
+    status.textContent = "无法刷新下载任务：" + error.message;
+    status.hidden = false;
+    for (const group of ["active", "recent"]) {
+      const empty = $("#playlist-tasks-" + group + "-empty");
+      if (empty.textContent === "正在读取下载任务…") empty.hidden = true;
+    }
+  } finally {
+    playlistTaskLoading = false;
+    refresh.disabled = false;
+    if (currentPage === "playlist-download-tasks") {
+      playlistTaskRefreshTimer = setTimeout(loadPlaylistDownloadTasks, 2000);
+    }
+  }
+}
+
+$("#open-playlist-download-tasks")?.addEventListener("click", () => switchPage("playlist-download-tasks"));
+$("#playlist-tasks-refresh")?.addEventListener("click", loadPlaylistDownloadTasks);
+$("#playlist-tasks-search")?.addEventListener("input", (event) => {
+  const query = event.currentTarget.value.normalize("NFKC").trim().toLowerCase();
+  if (query === playlistTaskSearch) return;
+  playlistTaskSearch = query;
+  playlistTaskPage = 1;
+  renderPlaylistDownloadTasks();
+});
+$("#playlist-tasks-prev")?.addEventListener("click", () => {
+  playlistTaskPage -= 1;
+  renderPlaylistTaskRecent();
+});
+$("#playlist-tasks-next")?.addEventListener("click", () => {
+  playlistTaskPage += 1;
+  renderPlaylistTaskRecent();
 });
 
 /* -------------------------------------------------------------- 启动 */

@@ -698,8 +698,8 @@ def test_play_history_keeps_heart_after_online_favorite_is_bound(env):
     with TestClient(app) as client:
         resp = client.get("/music/api/v1/play-history/list")
     assert resp.status_code == 200
-    by_title = {item.get("title"): item for item in resp.json()["data"]["list"]}
-    assert by_title["晴天"]["isFavorite"] is True
+    by_guid = {item.get("guid"): item for item in resp.json()["data"]["list"]}
+    assert by_guid[appmod.fake_official_guid(FAKE_KUWO1)]["isFavorite"] is True
 
 
 def _write_audio(path: str, size: int = 64) -> str:

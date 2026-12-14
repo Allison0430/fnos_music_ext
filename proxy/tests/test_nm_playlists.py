@@ -265,7 +265,7 @@ def test_detail_batch_and_track_list_flow():
         assert data["total"] == 2
         assert len(data["list"]) == 1
         assert not str(data["list"][0]["guid"]).startswith("online:")
-        assert data["list"][0]["title"] == "晴天"
+        assert data["list"][0]["title"] == "☁️ 晴天"
         assert isinstance(data["list"][0]["createdAt"], int)
         assert isinstance(data["list"][0]["album"]["createdAt"], int)
         # size=-1 全量

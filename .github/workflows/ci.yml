@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, "3.0.0", v2.9.0]
+    branches: [main, dev, test, 'feature/**', "3.0.0", v2.9.0]
+    paths-ignore: ['**/*.md', 'docs/**', 'preview_image/**', '.gitignore', '.github/**']
+  workflow_dispatch:
   pull_request:
 
 permissions:
@@ -430,3 +432,50 @@ jobs:
           name: fpk-image-bundle-${{ matrix.arch }}
           path: dist/
           retention-days: 7
+  build-release:
+    needs: [test, shellcheck, fpk, production, production-netease, images-multiarch, fpk-image-bundle]
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and check FPK
+        run: |
+          base=$(cut -d- -f1 VERSION)
+          version="$base-$((1 + GITHUB_RUN_NUMBER))"
+          echo "$version" > VERSION
+          jq --arg v "$version" '.extension_version = $v' FNMUSIC_COMPAT.json > compat.tmp
+          mv compat.tmp FNMUSIC_COMPAT.json
+          FPK_IMAGE_ASSETS=skip bash packaging/fpk/build.sh
+          file=$(find dist -name '*.fpk' -type f)
+          test -s "$file"
+          tar -xOf "$file" manifest > "$RUNNER_TEMP/manifest"
+          grep -qx "appname=fnmusic-ext" <(tr -d '[:blank:]' < "$RUNNER_TEMP/manifest")
+          grep -Fxq "version=$version" <(tr -d '[:blank:]' < "$RUNNER_TEMP/manifest")
+          tar -xOf "$file" app.tgz | tar -tzf - > /dev/null
+          echo "$version" > dist/version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-fpk
+          path: |
+            dist/*.fpk
+            dist/version
+          retention-days: 3
+
+  publish-fpk:
+    needs: build-release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-fpk
+      - name: Publish tested package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat version)
+          gh release create "v$version" *.fpk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "fnmusic-ext $version" --generate-notes

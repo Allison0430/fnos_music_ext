@@ -522,6 +522,8 @@ def test_playlist_download_reports_live_progress_and_saved_result(tmp_path, monk
     monkeypatch.setitem(CONF, "cache_dir", str(tmp_path / "cache"))
     monkeypatch.setitem(CONF, "tee_save_mode", "direct")
     monkeypatch.setitem(CONF, "tee_save_by_user", False)
+    # Another test may have failed a fetch of this same fixture track.
+    monkeypatch.setattr(appmod, "_full_fetch_failed", {})
     monkeypatch.setattr(appmod, "_playlist_download_jobs", {})
     monkeypatch.setattr(appmod, "_schedule_library_scan", lambda *args, **kwargs: None)
     app.state.upstream_client = _upstream_authed()

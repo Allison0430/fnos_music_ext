@@ -32,7 +32,7 @@ def fake(parent, edits):
         return local("commit-tree", local("write-tree"), "-p", parent, "-m", "Local simulation")
 
 
-require(candidate(head, base, "v3.4.0") == (git("rev-parse", "HEAD^{tree}").decode().strip(), False),
+require(candidate(head, base, "v3.4.0") == (git("rev-parse", head + "^{tree}").decode().strip(), False),
         "Duplicate release")
 rejected(lambda: candidate("b2dcc3621a174988584e2ef05bd7bdfad650a9df", base, "v3.4.0"), "conflict")
 tip = fake(base, {"VERSION": b"3.4.1-1\n", "docs/simulation.md": b"sample\n"})

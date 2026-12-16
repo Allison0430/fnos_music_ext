@@ -1,4 +1,4 @@
-name: fnMusic failure alerts
+name: fnMusic outcome alerts
 on:
   workflow_run:
     workflows: ['Check upstream stable release', 'CI', 'Release', 'Notify release listeners']
@@ -7,10 +7,16 @@ on:
     inputs:
       stage:
         type: choice
-        description: 模拟失败提醒，绝不触发合并或发布
+        description: 模拟结果提醒，绝不触发合并或发布
         required: true
         default: test
         options: [merge, test, publish]
+      result:
+        type: choice
+        description: 测试结果
+        required: true
+        default: failure
+        options: [success, failure]
 permissions:
   contents: read
   actions: read
@@ -22,7 +28,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.head_repository.full_name == github.repository &&
         (github.event.workflow_run.head_branch == 'main' || github.event.workflow_run.name == 'Release') &&
-        contains(fromJSON('["failure","timed_out","startup_failure","action_required"]'), github.event.workflow_run.conclusion)))
+        (contains(fromJSON('["failure","timed_out","startup_failure","action_required"]'), github.event.workflow_run.conclusion) ||
+         (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.name != 'Notify release listeners'))))
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:

@@ -5,6 +5,8 @@ on:
     branches: [main, dev, test, 'feature/**', "3.0.0", v2.9.0]
     paths-ignore: ['**/*.md', 'docs/**', 'preview_image/**', '.gitignore', '.github/**', 'fnpack.json']
   workflow_dispatch:
+  repository_dispatch:
+    types: [music-upstream-tested]
   pull_request:
 
 permissions:
@@ -434,7 +436,7 @@ jobs:
           retention-days: 7
   build-release:
     needs: [test, shellcheck, fpk, production, production-netease, images-multiarch, fpk-image-bundle]
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' || ((github.event_name == 'push' || (github.event_name == 'repository_dispatch' && github.repository == 'Asnnn-dev/fnos_music_ext' && github.actor == 'github-actions[bot]' && github.event.client_payload.sha == github.sha)) && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -465,7 +467,7 @@ jobs:
 
   publish-fpk:
     needs: build-release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || (github.event_name == 'repository_dispatch' && github.repository == 'Asnnn-dev/fnos_music_ext' && github.actor == 'github-actions[bot]' && github.event.client_payload.sha == github.sha)) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -480,6 +482,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          fi
           version=$(cat version)
           current=$(jq -r '.apps["fnmusic-ext"].releases | keys[0]' fnpack.json)
           if [[ $(printf '%s\n' "$current" "$version" | sort -V | tail -1) != "$version" ]]; then

@@ -10,8 +10,27 @@ concurrency:
   group: upstream-stable
   cancel-in-progress: false
 jobs:
-  verify:
+  plan:
     if: github.repository == 'Asnnn-dev/fnos_music_ext' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      tip: ${{ steps.plan.outputs.tip }}
+      tree: ${{ steps.plan.outputs.tree }}
+      changed: ${{ steps.plan.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        run: bash .github/sync/stable.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+  verify:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -19,11 +38,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Simulate upstream merge without publishing
+      - name: Replay known merges and refusals
+        run: python3 -B .github/sync/test_candidate.py
+      - name: Recreate the exact candidate in a read-only job
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          EXPECTED: ${{ needs.plan.outputs.tree }}
+          TIP: ${{ needs.plan.outputs.tip }}
         run: |
-          git fetch --no-tags https://github.com/javycoder/fnos_music_ext.git refs/tags/v3.4.0
-          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = bf9339bd4a1002a92bea7b3dabe3f10659eed0d7
-          test "$(git merge-tree --write-tree HEAD FETCH_HEAD)" = "$(git rev-parse 'HEAD^{tree}')"
+          python3 -B .github/sync/candidate.py "$TAG"
+          grep -Fx "tree=$EXPECTED" "$GITHUB_OUTPUT"
+          grep -Fx "tip=$TIP" "$GITHUB_OUTPUT"
+          git read-tree --reset -u "$EXPECTED"
+          test "$(git write-tree)" = "$EXPECTED"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -37,3 +64,34 @@ jobs:
           python3 -m pip install -r proxy/requirements.txt -r webui-service/requirements.txt pytest pytest-asyncio mutagen qrcode pillow zxing-cpp PyYAML pytest-cov
       - name: Test custom features
         run: bash .github/sync/verify.sh
+  promote:
+    needs: [plan, verify]
+    if: github.event_name == 'schedule' && needs.plan.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck release and publish only the tested tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          EXPECTED: ${{ needs.plan.outputs.tree }}
+          TIP: ${{ needs.plan.outputs.tip }}
+        run: |
+          set -euo pipefail
+          bash .github/sync/stable.sh
+          grep -Fx "tag=$TAG" "$GITHUB_OUTPUT"
+          grep -Fx "tip=$TIP" "$GITHUB_OUTPUT"
+          grep -Fx "tree=$EXPECTED" "$GITHUB_OUTPUT"
+          grep -Fx "changed=true" "$GITHUB_OUTPUT"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          merge=$(git commit-tree "$EXPECTED" -p "$GITHUB_SHA" -p "$TIP" -m "Merge tested upstream $TAG")
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$merge:refs/heads/main"
+          gh api "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=music-upstream-tested -f "client_payload[sha]=$merge"

@@ -918,6 +918,12 @@ def test_search_show_source_toggle_controls_song_search_but_keeps_vip(monkeypatc
             "夜曲", "[music box] 晴天", "[dl] 稻香", "[星海源-kg] 花海",
         ]
 
+        monkeypatch.setitem(CONF, "search_show_source", False)
+        plain = client.get("/music/api/v1/search/track?keyword=周杰伦")
+        assert [it["title"] for it in plain.json()["data"]["list"]] == [
+            "夜曲", "晴天", "稻香", "花海",
+        ]
+
     # merge_online_tracks 关闭来源显示时仍保留 [VIP] 提示
     monkeypatch.setitem(CONF, "search_show_source", False)
     vip_merged = pa.merge_online_tracks(

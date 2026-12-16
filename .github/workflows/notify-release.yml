@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   notify:
     if: >-
-      github.repository == 'ASNNN-Dev/fnos_music_ext' &&
+      github.repository == 'Asnnn-dev/fnos_music_ext' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&

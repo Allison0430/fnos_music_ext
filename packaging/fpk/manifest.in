@@ -5,6 +5,7 @@ desc                  = 飞牛音乐第三方音源扩展：零侵入接管官�
 platform              = @PLATFORM@
 source                = thirdparty
 maintainer            = javycoder
+distributor           = N
 maintainer_url        = https://github.com/javycoder/fnos_music_ext
 os_min_version        = 1.2.0
 install_dep_apps      = trim.music

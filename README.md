@@ -25,10 +25,10 @@
 
 | 分支 | 基线 | 分支包含的差异 |
 | :--- | :--- | :--- |
-| [`main`](https://github.com/Allison0430/fnos_music_ext/tree/main) | 上游 v3.4.0 | 定制版主线，3.4.0-1 包含下列全部定制功能。 |
-| [`codex/integrate-online-track-label`](https://github.com/Allison0430/fnos_music_ext/tree/codex/integrate-online-track-label) | 上游 v3.2.3 | 已合入 main 的定制功能分支。包括歌单自动下载、任务管理、在线标记与本地匹配、播放历史补全、侧栏排序、入库通知，以及对应的配置、兼容记录、测试和打包改动。 |
-| [`codex/playlist-download-tasks-v3.2.3`](https://github.com/Allison0430/fnos_music_ext/tree/codex/playlist-download-tasks-v3.2.3) | 上游 v3.2.3 | 歌单自动下载和任务管理，含扩展管理界面、网关接口、回归测试及 3.2.3-2 版本记录。 |
-| [`codex/playlist-nas-download`](https://github.com/Allison0430/fnos_music_ext/tree/codex/playlist-nas-download) | 上游 v2.12.4 | 歌单自动下载的早期版本，含按账号选择歌单的管理页、接口和测试。任务进度、搜索和分页是在 v3.2.3 分支加入的。 |
+| [`main`](https://github.com/Asnnn-dev/fnos_music_ext/tree/main) | 上游 v3.4.0 | 定制版主线，3.4.0-1 包含下列全部定制功能。 |
+| [`codex/integrate-online-track-label`](https://github.com/Asnnn-dev/fnos_music_ext/tree/codex/integrate-online-track-label) | 上游 v3.2.3 | 已合入 main 的定制功能分支。包括歌单自动下载、任务管理、在线标记与本地匹配、播放历史补全、侧栏排序、入库通知，以及对应的配置、兼容记录、测试和打包改动。 |
+| [`codex/playlist-download-tasks-v3.2.3`](https://github.com/Asnnn-dev/fnos_music_ext/tree/codex/playlist-download-tasks-v3.2.3) | 上游 v3.2.3 | 歌单自动下载和任务管理，含扩展管理界面、网关接口、回归测试及 3.2.3-2 版本记录。 |
+| [`codex/playlist-nas-download`](https://github.com/Asnnn-dev/fnos_music_ext/tree/codex/playlist-nas-download) | 上游 v2.12.4 | 歌单自动下载的早期版本，含按账号选择歌单的管理页、接口和测试。任务进度、搜索和分页是在 v3.2.3 分支加入的。 |
 
 ### 功能和界面
 
@@ -54,10 +54,10 @@
 
 ### 完整提交与逐文件差异
 
-- [完整功能分支相对上游 v3.2.3](https://github.com/Allison0430/fnos_music_ext/compare/2784c9ac72b8035c6f8697b5ebcde124fcc148d2...codex/integrate-online-track-label)
-- [歌单下载任务分支相对上游 v3.2.3](https://github.com/Allison0430/fnos_music_ext/compare/2784c9ac72b8035c6f8697b5ebcde124fcc148d2...codex/playlist-download-tasks-v3.2.3)
-- [早期歌单下载分支相对上游 v2.12.4](https://github.com/Allison0430/fnos_music_ext/compare/6613026e3388831d366cac53e7a027c0f6640cdd...codex/playlist-nas-download)
-- [定制主线相对上游 3.3.1-0](https://github.com/Allison0430/fnos_music_ext/compare/6ec4a8726831d5377ccd4975273f806de80bfe70...main)
+- [完整功能分支相对上游 v3.2.3](https://github.com/Asnnn-dev/fnos_music_ext/compare/2784c9ac72b8035c6f8697b5ebcde124fcc148d2...codex/integrate-online-track-label)
+- [歌单下载任务分支相对上游 v3.2.3](https://github.com/Asnnn-dev/fnos_music_ext/compare/2784c9ac72b8035c6f8697b5ebcde124fcc148d2...codex/playlist-download-tasks-v3.2.3)
+- [早期歌单下载分支相对上游 v2.12.4](https://github.com/Asnnn-dev/fnos_music_ext/compare/6613026e3388831d366cac53e7a027c0f6640cdd...codex/playlist-nas-download)
+- [定制主线相对上游 3.3.1-0](https://github.com/Asnnn-dev/fnos_music_ext/compare/6ec4a8726831d5377ccd4975273f806de80bfe70...main)
 
 ## 界面预览
 

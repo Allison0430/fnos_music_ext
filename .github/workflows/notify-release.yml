@@ -1,0 +1,32 @@
+name: Notify release listeners
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+  # Exercise the notification path when this workflow itself is deployed.
+  push:
+    branches: [main]
+    paths: ['.github/workflows/notify-release.yml']
+
+permissions: {}
+jobs:
+  notify:
+    if: >-
+      github.repository == 'Allison0430/fnos_music_ext' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.path == '.github/workflows/ci.yml'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send public wake-up signal only
+        run: |
+          curl --fail --silent --show-error --max-time 20 --retry 3 --retry-delay 5 \
+            --header 'X-Cache: no' --header 'X-Firebase: no' \
+            --data-raw 'check-release-v1' --output /dev/null \
+            https://ntfy.sh/fnos-music-ext-allison0430-ci-v1

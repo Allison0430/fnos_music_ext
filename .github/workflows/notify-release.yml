@@ -24,9 +24,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Send public wake-up signal only
+      - name: Send signed release check
+        env:
+          NOTIFY_CONFIG: ${{ secrets.FNMUSIC_NOTIFY_V2 }}
+        shell: python
         run: |
-          curl --fail --silent --show-error --max-time 20 --retry 3 --retry-delay 5 \
-            --header 'X-Cache: no' --header 'X-Firebase: no' \
-            --data-raw 'check-release-v1' --output /dev/null \
-            https://ntfy.sh/fnos-music-ext-allison0430-ci-v1
+          import hashlib, hmac, os, re, secrets, time, urllib.request
+          config = os.environ["NOTIFY_CONFIG"]
+          if not re.fullmatch(r"[a-f0-9]{48}:[a-f0-9]{64}", config):
+              raise SystemExit("Missing or invalid notification configuration")
+          topic, key = config.split(":")
+          print("::add-mask::" + topic, flush=True)
+          print("::add-mask::" + key, flush=True)
+          body = f"check-release-v2:{int(time.time())}:{secrets.token_hex(16)}"
+          mac = hmac.new(bytes.fromhex(key), body.encode(), hashlib.sha256).hexdigest()
+          request = urllib.request.Request("https://ntfy.sh/" + topic,
+              data=(body + ":" + mac).encode(),
+              headers={"X-Cache": "no", "X-Firebase": "no", "Content-Type": "text/plain"})
+          for attempt in range(4):
+              try:
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      if response.status == 200:
+                          break
+              except OSError:
+                  pass
+              time.sleep(5)
+          else:
+              raise SystemExit("Notification delivery failed")

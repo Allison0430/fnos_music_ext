@@ -1,0 +1,38 @@
+name: fnMusic failure alerts
+on:
+  workflow_run:
+    workflows: ['Check upstream stable release', 'CI', 'Release', 'Notify release listeners']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      stage:
+        type: choice
+        description: 模拟失败提醒，绝不触发合并或发布
+        required: true
+        default: test
+        options: [merge, test, publish]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  alert:
+    if: >-
+      github.repository == 'Asnnn-dev/fnos_music_ext' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.head_branch == 'main' || github.event.workflow_run.name == 'Release') &&
+        contains(fromJSON('["failure","timed_out","startup_failure","action_required"]'), github.event.workflow_run.conclusion)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/alerts
+      - name: Send signed ntfy alert
+        env:
+          ALERT_CONFIG: ${{ secrets.FNMUSIC_ALERT_V1 }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/alerts/failure.py

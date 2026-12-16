@@ -3,7 +3,7 @@
   "source_info": {
     "name": "Allison · 飞牛音乐扩展",
     "author": "N",
-    "homepage": "https://github.com/Allison0430/fnos_music_ext"
+    "homepage": "https://github.com/ASNNN-Dev/fnos_music_ext"
   },
   "apps": {
     "fnmusic-ext": {
@@ -13,7 +13,7 @@
       "categories": [
         "影音娱乐"
       ],
-      "icon_url": "https://raw.githubusercontent.com/Allison0430/fnos_music_ext/main/packaging/fpk/ICON_256.PNG",
+      "icon_url": "https://raw.githubusercontent.com/ASNNN-Dev/fnos_music_ext/main/packaging/fpk/ICON_256.PNG",
       "maintainer": "javycoder",
       "distributor": "N",
       "run_as": "root",
@@ -24,7 +24,7 @@
           "os_min_version": "1.2.0",
           "packages": {
             "all": {
-              "download_url": "https://github.com/Allison0430/fnos_music_ext/releases/download/fnmusic-ext-3.4.0-4/fnmusic-ext-3.4.0-4.fpk",
+              "download_url": "https://github.com/ASNNN-Dev/fnos_music_ext/releases/download/fnmusic-ext-3.4.0-4/fnmusic-ext-3.4.0-4.fpk",
               "sha256": "653b68cf88750971e6f6578a160289f926805143e4287069d6c5d7193e1d802f",
               "size": 44035904
             }

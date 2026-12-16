@@ -1,0 +1,39 @@
+name: Check upstream stable release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/sync/**', '.github/workflows/upstream.yml']
+permissions:
+  contents: read
+concurrency:
+  group: upstream-stable
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'Asnnn-dev/fnos_music_ext' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Simulate upstream merge without publishing
+        run: |
+          git fetch --no-tags https://github.com/javycoder/fnos_music_ext.git refs/tags/v3.4.0
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = bf9339bd4a1002a92bea7b3dabe3f10659eed0d7
+          test "$(git merge-tree --write-tree HEAD FETCH_HEAD)" = "$(git rev-parse 'HEAD^{tree}')"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg nginx
+          python3 -m pip install -r proxy/requirements.txt -r webui-service/requirements.txt pytest pytest-asyncio mutagen qrcode pillow zxing-cpp PyYAML pytest-cov
+      - name: Test custom features
+        run: bash .github/sync/verify.sh

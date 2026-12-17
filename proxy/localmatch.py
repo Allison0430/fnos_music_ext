@@ -10,6 +10,12 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable
+from contextlib import closing
+
+try:
+    from . import musicdb
+except ImportError:
+    import musicdb
 
 logger = logging.getLogger("fnmusic_proxy.localmatch")
 
@@ -141,20 +147,19 @@ def resolve_in_library(db_path: str, title: str, artist: str, album: str = "") -
     title_s = str(title or "").strip()
     if not title_s or not str(artist or "").strip():
         return None
-    if not db_path or not os.path.exists(db_path):
+    if not db_path:
         raise sqlite3.OperationalError("library unavailable")
     needle_title = title_key(title_s)
     needle_artists = split_artist_set(artist)
     if not needle_artists:
         return None
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
-    con.row_factory = sqlite3.Row
-    con.create_function("local_title", 1, title_key, deterministic=True)
-    try:
+    with musicdb.privileged_read(), closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)) as con:
+        con.row_factory = sqlite3.Row
+        con.create_function("local_title", 1, title_key, deterministic=True)
         rows = [dict(row) for row in con.execute(_CANDIDATE_SQL, (needle_title,))]
+    # Check actual playback access as the service user, after releasing the read lease.
+    with musicdb.as_service_user():
         return _select_candidate(rows, needle_title, needle_artists, album)
-    finally:
-        con.close()
 
 
 def readable_library_tracks(
@@ -166,23 +171,24 @@ def readable_library_tracks(
     CUE tracks count for display if their backing audio is readable. The
     playback matcher still handles only files it can serve as a whole track.
     """
-    if not wanted or not db_path or not os.path.exists(db_path):
+    if not wanted or not db_path:
         return set()
     titles = {title for title, _ in wanted}
-    found = set()
     try:
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)
-        try:
+        with musicdb.privileged_read(), closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)) as con:
             con.create_function("wanted_title", 1, lambda value: title_key(value) in titles, deterministic=True)
-            for title, artists, path in con.execute(_DISPLAY_CANDIDATE_SQL):
-                key = (title_key(title), split_artist_set(artists))
-                if (key in wanted and key not in found and path
-                        and (accepts_path is None or accepts_path(path)) and _readable_audio_file(path)):
-                    found.add(key)
-        finally:
-            con.close()
+            rows = con.execute(_DISPLAY_CANDIDATE_SQL).fetchall()
     except sqlite3.Error as exc:
         logger.debug("library display match unavailable: %s", type(exc).__name__)
+        return set()
+
+    found = set()
+    with musicdb.as_service_user():
+        for title, artists, path in rows:
+            key = (title_key(title), split_artist_set(artists))
+            if (key in wanted and key not in found and path
+                    and (accepts_path is None or accepts_path(path)) and _readable_audio_file(path)):
+                found.add(key)
     return found
 
 

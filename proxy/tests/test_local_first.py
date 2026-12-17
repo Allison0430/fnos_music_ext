@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import sys
+from contextlib import contextmanager
 import tempfile
 from pathlib import Path
 import time
@@ -284,6 +285,44 @@ def test_online_label_uses_manually_indexed_audio_without_download_ref(env, monk
     os.unlink(path)
     assert appmod.disguise_client_json(tracks)[0]["title"] == "☁️ [VIP] 晴天"
     assert appmod.disguise_client_json(tracks)[3]["title"] == "☁️ 夜曲"
+
+
+def test_local_playback_and_label_read_protected_music_db(env, monkeypatch):
+    path, _ = _seed_library_song(env)
+    db = CONF["music_db"]
+    authorized = False
+    real_connect = sqlite3.connect
+    readable_file = localmatch._readable_audio_file
+
+    @contextmanager
+    def read_lease():
+        nonlocal authorized
+        authorized = True
+        try:
+            yield
+        finally:
+            authorized = False
+
+    def connect(database, *args, **kwargs):
+        if database == f"file:{db}?mode=ro" and not authorized:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real_connect(database, *args, **kwargs)
+
+    def readable(candidate):
+        assert not authorized, "audio files must be checked as the service user"
+        return readable_file(candidate)
+
+    monkeypatch.setattr(localmatch.musicdb, "privileged_read", read_lease)
+    monkeypatch.setattr(localmatch.sqlite3, "connect", connect)
+    monkeypatch.setattr(localmatch, "_readable_audio_file", readable)
+    monkeypatch.setitem(CONF, "online_track_label", "☁️")
+    monkeypatch.setitem(CONF, "online_library_dir", "")
+    track = {
+        "guid": "online:lx:tx:123", "title": "晴天",
+        "artists": [{"name": "周杰伦"}], "audioSpec": {},
+    }
+    assert appmod.disguise_client_json(track)["title"] == "晴天"
+    assert localmatch.resolve_in_library(db, "晴天", "周杰伦")["path"] == path
 
 
 def test_online_label_uses_readable_official_search_result_in_nested_folder(env, monkeypatch):

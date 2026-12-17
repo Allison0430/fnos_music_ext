@@ -1,4 +1,4 @@
-"""Configuration, refresh policy and durable snapshots for QQ 每日30首."""
+"""Configuration, refresh policy and durable snapshots for 每日30首."""
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 GUID = "online:playlist:qq-daily"
 FAKE_GUID = hashlib.md5(f"fnmusic-ext::{GUID}".encode()).hexdigest()
-NAME = "QQ 每日30首"
+NAME = "每日30首"
 CONFIG_KEY = "FNMUSIC_QQ_DAILY_BY_SCOPE"
 GLOBAL_SCOPE = "all"
 MAINTENANCE_PATH = "/api/maintenance/qq-daily"

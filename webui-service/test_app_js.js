@@ -3319,6 +3319,39 @@ test("公共歌单用户：切换保留草稿、仅提交修改用户、新用�
   await global.loadConfig();
 });
 
+test("QQ 日推次数默认为 5，编辑后随所选账号的配置保存", async () => {
+  const key = "FNMUSIC_QQ_DAILY_BY_SCOPE";
+  const settings = {
+    "user:a": { link: "https://y.qq.com/n/ryqq/playlist/123", attempts: 5 },
+  };
+  enqueue("/app/fnmusic-ext/api/config", {
+    schema: { FNMUSIC_PUBLIC_PLAYLISTS_BY_USER: {}, [key]: {} },
+    values: { FNMUSIC_QQ_DAILY_ENABLED: "true", [key]: JSON.stringify(settings) },
+  });
+  enqueue("/app/fnmusic-ext/api/maintenance/music-users", {
+    ok: true, users: [{ guid: "a" }, { guid: "b" }], public_playlists_by_user: {},
+  });
+  await global.loadConfig();
+  await global.selectPublicUser("a");
+  const attempts = els.get("#qq-daily-attempts");
+  assert.strictEqual(Number(attempts.value), 5);
+  attempts.value = "7";
+  await attempts.dispatch("input");
+  assert.ok(els.get("#save-bar").classList.contains("show"));
+  assert.ok(els.get("#qq-daily-refresh").disabled);
+  assert.ok(!fetchCalls.some((call) => call.path.endsWith("/api/config") && call.method === "PUT"));
+
+  await global.selectPublicUser("b");
+  assert.strictEqual(Number(attempts.value), 5);
+  await global.selectPublicUser("a");
+  assert.strictEqual(Number(attempts.value), 7);
+  assert.deepStrictEqual(JSON.parse(global.collectConfig()[key]), {
+    "user:a": { ...settings["user:a"], attempts: 7 },
+  });
+  enqueue("/app/fnmusic-ext/api/config", { values: {} });
+  await global.loadConfig();
+});
+
 test("公共歌单用户：查询失败禁用配置，重试恢复", async () => {
   enqueue("/app/fnmusic-ext/api/config", {
     schema: { FNMUSIC_PUBLIC_PLAYLISTS_BY_USER: {} }, values: {},

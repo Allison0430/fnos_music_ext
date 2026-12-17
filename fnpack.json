@@ -20,13 +20,13 @@
       "install_type": "",
       "is_docker": false,
       "releases": {
-        "3.4.1-7": {
+        "3.4.1-8": {
           "os_min_version": "1.2.0",
           "packages": {
             "all": {
-              "download_url": "https://github.com/Asnnn-dev/fnos_music_ext/releases/download/fnmusic-ext-3.4.1-7/fnmusic-ext-3.4.1-7.fpk",
-              "sha256": "498f8087434c813eaeb99beef6706a2dc4515654d0db4306991931324ad67988",
-              "size": 44044667
+              "download_url": "https://github.com/Asnnn-dev/fnos_music_ext/releases/download/fnmusic-ext-3.4.1-8/fnmusic-ext-3.4.1-8.fpk",
+              "sha256": "69c854638ab9ef2f8a477a89efe26dc2481b857967d986569ad405614222f323",
+              "size": 44045553
             }
           }
         }

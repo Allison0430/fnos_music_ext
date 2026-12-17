@@ -11,6 +11,7 @@
 """
 import asyncio
 import json
+import io
 import os
 import re
 import sqlite3
@@ -263,7 +264,7 @@ def test_online_label_uses_manually_indexed_audio_without_download_ref(env, monk
     assert all(appmod.recalled_media_path(track["guid"]) is None for track in tracks)
     displayed = appmod.disguise_client_json({"data": tracks})["data"]
     assert [track["title"] for track in displayed] == [
-        "[VIP] 晴天", "☁️ 晴天", "☁️ 晴天 (Live)", "夜曲", "☁️ 稻香",
+        "[VIP] 晴天", "☁️ 晴天", "☁️ 晴天 (Live)", "☁️ 夜曲", "☁️ 稻香",
     ]
     assert [track["name"] for track in displayed] == [track["title"] for track in displayed]
     assert tracks[0]["title"] == "[lx] [VIP] 晴天"
@@ -285,6 +286,113 @@ def test_online_label_uses_manually_indexed_audio_without_download_ref(env, monk
     os.unlink(path)
     assert appmod.disguise_client_json(tracks)[0]["title"] == "☁️ [VIP] 晴天"
     assert appmod.disguise_client_json(tracks)[3]["title"] == "☁️ 夜曲"
+
+
+def _seed_cue_album(env, monkeypatch):
+    monkeypatch.setitem(CONF, "online_track_label", "☁️")
+    monkeypatch.setitem(CONF, "online_library_dir", "")
+    folder = Path(env["dirs"]["library"])
+    audio = folder / "album.wav"
+    frames = [bytes([n, 0]) * 8000 for n in (10, 20, 30)]
+    with wave.open(str(audio), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"".join(frames))
+    sheet = audio.with_suffix(".cue")
+    sheet.write_text("""PERFORMER "周杰伦"
+FILE "album.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "第一首"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "晴天"
+    INDEX 01 00:01:00
+  TRACK 03 AUDIO
+    TITLE "第三首"
+    INDEX 01 00:02:00
+""", encoding="utf-8")
+    _make_db(CONF["music_db"], [
+        {"id": 1, "title": "晴天", "artists": ["周杰伦"], "album": "叶惠美 [香港首版]",
+         "path": str(audio), "duration_ms": 1000, "is_cue": 1}
+    ])
+    online = {"guid": GUID_KUWO, "title": "晴天", "album": {"name": "叶惠美"},
+              "duration_s": 1, "audioSpec": {}, "artists": [{"name": "周杰伦"}]}
+    appmod.register_online_meta([online])
+    return online, sheet, frames[1]
+
+
+def test_confirmed_cue_gets_no_cloud_and_streams_only_selected_frames(env, monkeypatch):
+    online, _, wanted = _seed_cue_album(env, monkeypatch)
+    assert appmod.disguise_client_json(online)["title"] == "晴天"
+    url = f"/music/api/v1/track/stream?guid={GUID_KUWO}"
+    with TestClient(app) as client:
+        head = client.head(url)
+        whole = client.get(url)
+        part = client.get(url, headers={"Range": "bytes=42-47"})
+    assert whole.status_code == head.status_code == 200
+    assert head.headers["content-length"] == str(len(whole.content))
+    with wave.open(io.BytesIO(whole.content), "rb") as wav:
+        assert wav.getnframes() == 8000
+        assert wav.readframes(8000) == wanted
+    assert part.status_code == 206 and part.content == whole.content[42:48]
+    assert env["musicdl"] == []
+
+
+def test_qq_daily_cue_can_play_from_persisted_snapshot_after_restart(env, monkeypatch):
+    online, _, wanted = _seed_cue_album(env, monkeypatch)
+    appmod._ONLINE_META.clear()
+    row = {"id": "lx:tx:QqSong", "source": "lx", "title": online["title"],
+           "album": online["album"]["name"], "duration_s": online["duration_s"], "artist": "周杰伦"}
+    monkeypatch.setattr(appmod, "_qq_daily_snapshot", lambda: {"tracks": [row]})
+    with TestClient(app) as client:
+        response = client.get("/music/api/v1/track/stream?guid=online:lx:tx:QqSong")
+    assert response.status_code == 200
+    with wave.open(io.BytesIO(response.content), "rb") as wav:
+        assert wav.readframes(wav.getnframes()) == wanted
+
+
+@pytest.mark.parametrize("change", ["other_album", "ambiguous_cue", "missing_boundary", "cannot_open"])
+def test_unconfirmed_or_failed_cue_keeps_cloud_and_falls_back(env, monkeypatch, change):
+    online, sheet, _ = _seed_cue_album(env, monkeypatch)
+    if change == "other_album":
+        online["album"] = {"name": "叶惠美 (Live)"}
+        appmod.register_online_meta([online])
+    elif change == "ambiguous_cue":
+        sheet.with_name("second.cue").write_text(
+            sheet.read_text().replace("00:01:00", "00:01:10"), encoding="utf-8")
+    elif change == "missing_boundary":
+        sheet.write_text(sheet.read_text().replace("INDEX 01 00:02:00", "REM Missing"), encoding="utf-8")
+    else:
+        assert appmod.disguise_client_json(online)["title"] == "晴天"
+
+        def refuse_clip(_clip):
+            raise OSError("unavailable at playback time")
+
+        monkeypatch.setattr(localmatch.cueplay.CueSlice, "open", refuse_clip)
+
+    with TestClient(app) as client:
+        response = client.get(f"/music/api/v1/track/stream?guid={GUID_KUWO}")
+    assert response.status_code == 200 and response.content == ONLINE_MP3
+    assert appmod.disguise_client_json(online)["title"] == "☁️ 晴天"
+
+
+def test_cue_transcode_sets_bounded_input_window(env, monkeypatch):
+    online, _, _ = _seed_cue_album(env, monkeypatch)
+    match = localmatch.confirmed_cue_tracks(CONF["music_db"], {
+        GUID_KUWO: ("晴天", frozenset({"周杰伦"}), "叶惠美", 1.0),
+    })[GUID_KUWO]
+    captured = {}
+
+    async def ensure(guid, src, duration_s, **options):
+        captured.update(options)
+        return tc.Session(guid, env["dirs"]["cache"], duration_s, 10, 1,
+                          src=src, src_kind="local", status="done", input_window=options["input_window"])
+
+    monkeypatch.setattr(tc, "ensure_session", ensure)
+    session = asyncio.run(appmod._ensure_local_transcode(online["guid"], match))
+    argv = tc._ffmpeg_argv(session.src, None, session, session.directory)
+    assert argv[argv.index("-ss"):argv.index("-ss") + 2] == ["-ss", "1.000000000"]
+    assert argv[argv.index("-t"):argv.index("-t") + 2] == ["-t", "1.000000000"]
+    assert captured["source_fingerprint"]["cue_frames"] == 8000
 
 
 def test_local_playback_and_label_read_protected_music_db(env, monkeypatch):
@@ -463,7 +571,7 @@ def test_match_prefers_same_album_then_latest_id(env):
     assert no_album["path"] == b and no_album["select_reason"] == "latest"
 
 
-def test_cue_and_soft_deleted_and_missing_files_never_match(env):
+def test_cue_without_boundaries_and_soft_deleted_and_missing_files_never_match(env):
     db = CONF["music_db"]
     good = os.path.join(env["dirs"]["library"], "good.wav")
     _make_wav(good, 1.0)

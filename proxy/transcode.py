@@ -78,6 +78,7 @@ class Session:
     headers: dict | None = None
     rendition: str = field(default_factory=lambda: uuid.uuid4().hex)
     source_fingerprint: dict = field(default_factory=dict)
+    input_window: tuple[float, float] | None = None
     on_failure: object = None
     src_kind: str = "online"          # local|online：同一 guid 换版本重建的分片混用防线
 
@@ -309,8 +310,12 @@ def _ffmpeg_argv(src: str, headers: dict | None, sess: Session, directory: str) 
         ua = (headers or {}).get("User-Agent") or (headers or {}).get("user-agent")
         if ua:
             argv += ["-user_agent", ua]
+    if sess.input_window is not None:
+        argv += ["-ss", f"{sess.input_window[0]:.9f}"]
+    argv += ["-i", src]
+    if sess.input_window is not None:
+        argv += ["-t", f"{sess.input_window[1]:.9f}"]
     argv += [
-        "-i", src,
         "-vn", "-map_metadata", "-1",
         "-c:a", "aac", "-b:a", sess.bitrate,
         "-f", "hls",
@@ -379,7 +384,7 @@ async def _finalize_complete_output(sess: Session) -> None:
     covered = measured + 2.0 >= sess.duration_s
     if not covered:
         src_dur = await probe_duration(sess.src, sess.headers) \
-            if (FFPROBE_BIN and sess.src) else 0.0
+            if (FFPROBE_BIN and sess.src and sess.input_window is None) else 0.0
         if src_dur > 0 and src_dur <= measured + 3.0:
             logger.warning(
                 "transcode metadata duration inflated: guid=%s declared=%.1fs real=%.1fs",
@@ -422,6 +427,7 @@ async def ensure_session(
     max_active: int = 2,
     headers: dict | None = None,
     source_fingerprint: dict | None = None,
+    input_window: tuple[float, float] | None = None,
     on_failure=None,
 ) -> Session | None:
     """取或建转码会话；ffmpeg 不可用 / 启动失败返回 None（调用方回落单分片桩）。"""
@@ -466,7 +472,7 @@ async def ensure_session(
         guid=guid, directory=directory, duration_s=duration_s,
         hls_time=hls_time, declared_count=_declared_count(duration_s, hls_time),
         bitrate=bitrate, src=src, headers=headers,
-        source_fingerprint=source_fingerprint or {}, on_failure=on_failure,
+        source_fingerprint=source_fingerprint or {}, input_window=input_window, on_failure=on_failure,
         src_kind="local" if src and not src.startswith(("http://", "https://")) else "online",
     )
     _write_state(sess)

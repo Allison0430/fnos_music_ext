@@ -3246,7 +3246,7 @@ def _playback_cache_allowed(guid: str, path: str) -> bool:
         return False
     db = str(CONF.get("music_db") or dailyrec.music_db_path())
     try:
-        with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2) as con:
+        with _musicdb_privileged_read(), closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)) as con:
             rows = con.execute("""SELECT t.is_audio_file_deleted, t.is_admin_deleted,
                 t.is_cue, af.is_physical_file_deleted FROM track t
                 JOIN audio_file af ON af.id=t.audio_file_id WHERE af.path=?""", (path,)).fetchall()
@@ -3703,8 +3703,9 @@ def serve_file_with_range(path: str, range_header: str | None, media_type: str,
                           extra_headers: dict | None = None, delivery_kind: str | None = None,
                           delivery_guid: str | None = None,
                           error_hook: "Callable[[], None] | None" = None,
-                          opened_file=None, first_chunk: bytes = b"") -> Response:
-    file_size = os.fstat(opened_file.fileno()).st_size if opened_file else os.path.getsize(path)
+                          opened_file=None, first_chunk: bytes = b"", response_size: int | None = None) -> Response:
+    file_size = response_size if response_size is not None else (
+        os.fstat(opened_file.fileno()).st_size if opened_file else os.path.getsize(path))
     rng = parse_http_range(range_header, file_size)
 
     def iter_file(offset: int, length: int) -> AsyncGenerator[bytes, None]:
@@ -5846,7 +5847,7 @@ def _has_readable_download(guid: str, folder: str, *, user_guid: str = "") -> bo
     try:
         path = find_saved_user_file(guid, user_guid) if user_guid and CONF.get("tee_save_by_user") else recalled_media_path(guid)
         return bool(path and not _within_dir(path, CONF["cache_dir"])
-                    and (not folder or _within_dir(path, folder)) and localmatch._readable_audio_file(path))
+                    and (not folder or _within_dir(path, folder)) and _playback_cache_allowed(guid, path))
     except (OSError, ValueError):
         return False
 
@@ -5865,6 +5866,7 @@ def disguise_client_json(obj, *, user_guid: str = "", search_result: bool = Fals
     pending = []
     wanted = set()
     official_tracks = []
+    cue_queries = {}
 
     def encode(value):
         if isinstance(value, dict):
@@ -5891,8 +5893,13 @@ def disguise_client_json(obj, *, user_guid: str = "", search_result: bool = Fals
                     match = _display_track_match_key(value, display_title)
                     if all(match):
                         wanted.add(match)
-                    pending.append((out, same_name, match))
-            elif label:
+                    try:
+                        duration = float(value.get("duration_s") or float(value.get("duration") or 0) / 1000)
+                    except (TypeError, ValueError):
+                        duration = 0.0
+                    cue_queries[guid] = (*match, _album_name_from_obj(value), duration)
+                    pending.append((out, same_name, match, guid))
+            elif label and not value.get("isCue"):
                 path = audio_spec.get("path")
                 if isinstance(path, str) and os.path.isabs(path):
                     official_tracks.append((value, title, path))
@@ -5915,8 +5922,12 @@ def disguise_client_json(obj, *, user_guid: str = "", search_result: bool = Fals
                     and localmatch._readable_audio_file(path)):
                 local.add(match)
         local.update(localmatch.readable_library_tracks(db_path, wanted - local, accepts_path=accepts_path))
-        for track, same_name, match in pending:
-            if match not in local:
+        cue_matches = localmatch.confirmed_cue_tracks(
+            db_path, {guid: query for guid, query in cue_queries.items() if query[:2] not in local},
+            accepts_path=accepts_path,
+        )
+        for track, same_name, match, guid in pending:
+            if match not in local and guid not in cue_matches:
                 track["title"] = f'{label} {track["title"]}'
                 if same_name:
                     track["name"] = track["title"]
@@ -11637,6 +11648,16 @@ def ordered_stream_alternatives(item: dict) -> list[dict]:
 # 保留在线 GUID/歌单顺序/收藏身份，仅在播放层选择实际音频来源。
 
 
+def _local_online_metadata(request: Request, guid: str) -> dict:
+    meta = _online_meta_for_request(request, guid)
+    if meta:
+        return meta
+    if guid.startswith("online:lx:tx:"):
+        return next((row for row in _qq_daily_snapshot().get("tracks", [])
+                     if online_guid_from_item(row) == guid), {})
+    return {}
+
+
 def _local_needle_provider(request: Request, guid: str):
     """本地匹配的元数据针：内存（搜索会话/已登记）→ 歌单缓存 → 收藏/历史快照。
 
@@ -11644,7 +11665,7 @@ def _local_needle_provider(request: Request, guid: str):
     Live/伴奏/Remix/翻唱等版本文字保留参与精确比较。
     """
     def needle() -> tuple[str, str, str, str]:
-        meta = _online_meta_for_request(request, guid) or {}
+        meta = _local_online_metadata(request, guid)
         if not (str(meta.get("title") or "").strip() and str(meta.get("artist") or "").strip()):
             track = _lookup_playlist_cache_track(guid) or _lookup_online_snapshot(guid)
             if isinstance(track, dict):
@@ -11674,7 +11695,21 @@ async def resolve_local_play(request: Request, guid: str, *, probe: bool = True)
     match = await asyncio.to_thread(
         localmatch.resolve_guid, guid, _local_needle_provider(request, guid), db_path)
     if not match:
-        return None
+        title, artist, album, cover = _local_needle_provider(request, guid)()
+        meta = _local_online_metadata(request, guid)
+        duration = meta.get("duration_s") or 0
+        if not isinstance(duration, (int, float)) or not album or not duration:
+            return None
+        folder = CONF.get("online_library_dir")
+        cue_matches = await asyncio.to_thread(
+            localmatch.confirmed_cue_tracks, db_path,
+            {guid: (localmatch.title_key(title), localmatch.split_artist_set(artist), album, duration)},
+            accepts_path=(lambda path: _within_dir(path, folder)) if folder else None,
+        )
+        match = cue_matches.get(guid)
+        if match is None:
+            return None
+        return {**match, "meta": {"title": title, "artist": artist, "album": album, "cover_url": cover}}
     if localmatch.fault_active(guid, match):
         fn_diag(logger, "local_first_skip_fault", guid=guid)
         return None
@@ -11706,19 +11741,20 @@ def _sanitize_stale_local_range(guid: str, range_header: str | None) -> "str | N
 async def _serve_local_stream(guid: str, match: dict, range_header: str | None) -> "Response | None":
     """直接播放：打开、定位、首块读取完成后才提交响应；失败当场记故障回在线。"""
     path = str(match.get("path") or "")
-    prior = localmatch._SERVED.get(guid)
-    if prior and time.monotonic() < prior[3] and prior[:3] != (path, match["size"], match["mtime"]):
+    clip = match.get("cue_slice")
+    if localmatch.served_layout_changed(guid, match):
         # A different file layout can only restart at byte zero, never resume old offsets.
         range_header = None
 
     def preflight():
-        fp = open(path, "rb")
+        fp = clip.open() if clip else open(path, "rb")
         try:
             stat = os.fstat(fp.fileno())
             if (stat.st_size, stat.st_mtime) != (match["size"], match["mtime"]):
                 raise OSError("file changed")
-            rng = parse_http_range(range_header, stat.st_size)
-            start, end = rng if rng else (0, stat.st_size - 1)
+            size = clip.size if clip else stat.st_size
+            rng = parse_http_range(range_header, size)
+            start, end = rng if rng else (0, size - 1)
             fp.seek(start)
             first = fp.read(min(64 * 1024, end - start + 1))
             if not first:
@@ -11740,16 +11776,23 @@ async def _serve_local_stream(guid: str, match: dict, range_header: str | None) 
         path, range_header, media_type_for_ext(str(match.get("ext") or "mp3")),
         delivery_kind="local", delivery_guid=guid,
         error_hook=lambda: localmatch.record_fault(guid, match, "mid-read"),
-        opened_file=fp, first_chunk=first,
+        opened_file=fp, first_chunk=first, response_size=clip.size if clip else None,
     )
 
 
 def _local_head_response(guid: str, match: dict, range_header: str | None) -> "Response | None":
     """已通过音轨探测的本地文件返回真实大小与类型。"""
     try:
+        clip = match.get("cue_slice")
+        if clip:
+            with clip.open() as fp:
+                stat = os.fstat(fp.fileno())
+                if (stat.st_size, stat.st_mtime) != (match["size"], match["mtime"]):
+                    raise OSError("file changed")
         full = serve_file_with_range(
             str(match.get("path") or ""), range_header,
-            media_type_for_ext(str(match.get("ext") or "mp3")))
+            media_type_for_ext(str(match.get("ext") or "mp3")),
+            response_size=clip.size if clip else None)
     except OSError:
         localmatch.record_fault(guid, match, "head stat")
         return None
@@ -11764,6 +11807,16 @@ async def _ensure_local_transcode(guid: str, match: dict) -> "tc.Session | None"
     """
     try:
         fingerprint = {k: match[k] for k in ("path", "size", "mtime")}
+        clip = match.get("cue_slice")
+        options = {}
+        if clip:
+            with clip.open() as fp:
+                stat = os.fstat(fp.fileno())
+                if (stat.st_size, stat.st_mtime) != (match["size"], match["mtime"]):
+                    raise OSError("file changed")
+            fingerprint.update(cue_sheet=clip.sheet, cue_stamp=list(clip.sheet_fingerprint),
+                               cue_start=clip.start_frame, cue_frames=clip.frames)
+            options["input_window"] = (clip.start_s, clip.duration_s)
         sess = await tc.ensure_session(
             guid, str(match["path"]), float(match.get("duration_s") or 0),
             root=CONF["cache_dir"],
@@ -11772,6 +11825,7 @@ async def _ensure_local_transcode(guid: str, match: dict) -> "tc.Session | None"
             max_active=max(1, int(CONF.get("transcode_max_sessions") or 2)),
             headers=None, source_fingerprint=fingerprint,
             on_failure=lambda failed: _on_hls_segment_failure(guid, failed),
+            **options,
         )
     except Exception as e:  # noqa: BLE001
         logger.warning("local transcode start failed for %s: %s", guid, type(e).__name__)
@@ -13019,7 +13073,7 @@ async def track_metadata(request: Request, subpath: str = ""):
             "album": str(meta.get("album") or local.get("album") or ""),
             "duration_s": float(local.get("duration_s") or 0),
             "ext": str(local.get("ext") or "mp3"),
-            "file_size": int(local.get("size") or 0),
+            "file_size": local["cue_slice"].size if local.get("cue_slice") else int(local.get("size") or 0),
             "cover_url": str(meta.get("cover_url") or ""),
             "audio_spec": local.get("audio_spec") or {},
         }

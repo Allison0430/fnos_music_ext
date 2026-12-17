@@ -13,8 +13,9 @@ from collections.abc import Callable
 from contextlib import closing
 
 try:
-    from . import musicdb
+    from . import cueplay, musicdb
 except ImportError:
+    import cueplay
     import musicdb
 
 logger = logging.getLogger("fnmusic_proxy.localmatch")
@@ -30,7 +31,7 @@ _LOCK = threading.Lock()
 _HITS: dict[str, tuple[dict, float]] = {}
 _MISSES: dict[str, float] = {}
 _FAULTS: dict[str, tuple[str, int, float, float]] = {}   # guid -> (path, size, mtime, until)
-_SERVED: dict[str, tuple[str, int, float, float]] = {}   # guid -> (path, size, mtime, until)
+_SERVED: dict[str, tuple[tuple, float]] = {}   # guid -> (layout, until)
 _PROBE_OK: dict[tuple[str, int, float], dict] = {}
 
 # 歌手分隔符：中西文常见并列写法；& 不拆（乐队名常含 &，误拆会造成错误命中）
@@ -65,19 +66,19 @@ _LIBRARY_ARTIST_NAMES = """
        FROM track_artist ta JOIN artist a ON a.id = ta.artist_id
       WHERE ta.track_id = t.id)
 """
-_CANDIDATE_SQL = f"""
+_LIBRARY_CANDIDATES_SQL = f"""
     SELECT t.id, t.guid, t.title, t.duration_ms,
            af.path, af.size, af.suffix, al.name AS album,
            {_LIBRARY_ARTIST_NAMES} AS artist_values
       FROM track t
       JOIN audio_file af ON af.id = t.audio_file_id
       LEFT JOIN album al ON al.id = t.album_id
-     WHERE local_title(t.title) = ?
-       AND t.is_audio_file_deleted = 0
+     WHERE t.is_audio_file_deleted = 0
        AND t.is_admin_deleted = 0
-       AND t.is_cue = 0
        AND af.is_physical_file_deleted = 0
 """
+_CANDIDATE_SQL = _LIBRARY_CANDIDATES_SQL + " AND t.is_cue = 0 AND local_title(t.title) = ?"
+_CUE_CANDIDATE_SQL = _LIBRARY_CANDIDATES_SQL + " AND t.is_cue = 1 AND wanted_title(t.title)"
 _DISPLAY_CANDIDATE_SQL = f"""
     SELECT t.title, {_LIBRARY_ARTIST_NAMES}, af.path
       FROM track t
@@ -86,6 +87,7 @@ _DISPLAY_CANDIDATE_SQL = f"""
        AND COALESCE(t.is_audio_file_deleted, 0) = 0
        AND COALESCE(t.is_admin_deleted, 0) = 0
        AND COALESCE(af.is_physical_file_deleted, 0) = 0
+       AND COALESCE(t.is_cue, 0) = 0
 """
 
 def _readable_audio_file(path: str) -> tuple[int, float] | None:
@@ -166,11 +168,7 @@ def readable_library_tracks(
     db_path: str, wanted: set[tuple[str, frozenset[str]]],
     *, accepts_path: Callable[[str], bool] | None = None,
 ) -> set[tuple[str, frozenset[str]]]:
-    """Find readable library matches for a response in one read-only scan.
-
-    CUE tracks count for display if their backing audio is readable. The
-    playback matcher still handles only files it can serve as a whole track.
-    """
+    """Find readable standalone library tracks for a response in one read-only scan."""
     if not wanted or not db_path:
         return set()
     titles = {title for title, _ in wanted}
@@ -190,6 +188,68 @@ def readable_library_tracks(
                     and (accepts_path is None or accepts_path(path)) and _readable_audio_file(path)):
                 found.add(key)
     return found
+
+
+def _cue_album_key(album: str) -> str:
+    # Pressing annotations do not identify a new album. Keep version words such
+    # as Live, Remix, Remaster and Deluxe as part of the matching identity.
+    return re.sub(r"\s*(?:\[(?:香港|台湾|台灣)首版\]|\((?:香港|台湾|台灣)首版\))$", "",
+                  normalize_text(album)).strip()
+
+
+def confirmed_cue_tracks(
+    db_path: str, wanted: dict[str, tuple[str, frozenset[str], str, float]],
+    *, accepts_path: Callable[[str], bool] | None = None,
+) -> dict[str, dict]:
+    """Find unambiguous, readable CUE recordings for display and playback."""
+    eligible = {
+        guid: (title, artists, _cue_album_key(album), duration)
+        for guid, (title, artists, album, duration) in wanted.items()
+        if title and artists and album and 0 < duration <= 86400
+    }
+    if not db_path or not eligible:
+        return {}
+    titles = {record[0] for record in eligible.values()}
+    try:
+        with musicdb.privileged_read(), closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)) as con:
+            con.row_factory = sqlite3.Row
+            con.create_function("wanted_title", 1, lambda value: title_key(value) in titles, deterministic=True)
+            rows = con.execute(_CUE_CANDIDATE_SQL).fetchall()
+    except sqlite3.Error:
+        return {}
+
+    result = {}
+    with musicdb.as_service_user():
+        for guid, (title, artists, album, duration) in eligible.items():
+            matches = {}
+            for row in rows:
+                duration_ms = row["duration_ms"]
+                if (title_key(row["title"]) != title or split_artist_set(row["artist_values"]) != artists
+                        or not album or _cue_album_key(row["album"]) != album
+                        or not isinstance(duration_ms, (int, float))
+                        or duration_ms <= 0 or abs(duration_ms / 1000 - duration) > 2):
+                    continue
+                path = row["path"]
+                if not path or (accepts_path and not accepts_path(path)):
+                    continue
+                fingerprint = _readable_audio_file(path)
+                if not fingerprint:
+                    continue
+                match = {"path": path, "size": fingerprint[0], "mtime": fingerprint[1]}
+                clip = cueplay.find_slice(
+                    path, lambda name, artist: title_key(name) == title and split_artist_set(artist) == artists,
+                    duration)
+                if not clip or _readable_audio_file(path) != fingerprint:
+                    continue
+                matches[clip] = {**match, "cue_slice": clip, "ext": "wav",
+                                 "duration_s": clip.duration_s, "album": row["album"],
+                                 "audio_spec": {"channel": clip.channels, "sampleRate": clip.rate,
+                                                "bitDepth": clip.sample_width * 8}}
+            if len(matches) == 1:
+                match = next(iter(matches.values()))
+                if not fault_active(guid, match):
+                    result[guid] = match
+    return result
 
 
 def resolve_guid(guid: str, needle_fn, db_path: str) -> "dict | None":
@@ -283,14 +343,22 @@ def record_fault(guid: str, match: dict, reason: str = "") -> None:
         logger.info("local-first fault recorded for %s: %s", guid, reason)
 
 
+def _playback_layout(match: dict) -> tuple:
+    return (str(match.get("path") or ""), int(match.get("size") or 0),
+            float(match.get("mtime") or 0.0), match.get("cue_slice"))
+
+
+def served_layout_changed(guid: str, match: dict) -> bool:
+    mark = _SERVED.get(guid)
+    return bool(mark and time.monotonic() < mark[1] and mark[0] != _playback_layout(match))
+
+
 def mark_served(guid: str, match: dict) -> None:
     """记录已向客户端供出本地字节（判定续拉 Range 是否来自本地布局）。"""
     with _LOCK:
         if len(_SERVED) > _ENTRY_CAP:
             _SERVED.clear()
-        _SERVED[guid] = (str(match.get("path") or ""), int(match.get("size") or 0),
-                         float(match.get("mtime") or 0.0),
-                         time.monotonic() + SERVED_TTL_S)
+        _SERVED[guid] = (_playback_layout(match), time.monotonic() + SERVED_TTL_S)
 
 
 def clear_served(guid: str) -> None:
@@ -307,7 +375,7 @@ def range_from_local_layout(guid: str) -> bool:
     """
     with _LOCK:
         mark = _SERVED.get(guid)
-    return bool(mark and time.monotonic() < mark[3])
+    return bool(mark and time.monotonic() < mark[1])
 
 
 def probe_audio(match: dict) -> "dict | None":

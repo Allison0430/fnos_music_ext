@@ -245,7 +245,7 @@ SCHEMA: dict[str, dict] = {
     "FNMUSIC_RECOMMEND_DAILY": {"kind": "bool", "default": "true", "group": "recommend", "reload": "hot", "label": "每日推荐"},
     "FNMUSIC_PUBLIC_PLAYLISTS_ENABLED": {"kind": "bool", "default": "false", "group": "recommend", "reload": "hot", "label": "公共歌单"},
     "FNMUSIC_QQ_DAILY_ENABLED": {"kind": "bool", "default": "false", "group": "recommend", "reload": "hot", "label": "QQ 每日30首"},
-    qqdaily.CONFIG_KEY: {"kind": "str", "default": "{}", "group": "recommend", "reload": "hot", "label": "QQ 每日30首按账号配置"},
+    qqdaily.CONFIG_KEY: {"kind": "str", "default": "{}", "group": "recommend", "reload": "hot", "label": "QQ 每日30首设置"},
     "FNMUSIC_PUBLIC_PLAYLISTS_SYNC_ALL": {"kind": "bool", "default": "false", "group": "recommend", "reload": "hot", "label": "同步全部用户"},
     "FNMUSIC_PUBLIC_PLAYLISTS_SELECTION": {"kind": "str", "default": "[]", "group": "recommend", "reload": "hot", "label": "公共歌单选择"},
     "FNMUSIC_PUBLIC_PLAYLISTS_BY_USER": {"kind": "str", "default": "", "group": "recommend", "reload": "hot", "label": "各用户公共歌单"},
@@ -1167,7 +1167,10 @@ def _normalize_lx_source_order(raw) -> str:
 
 def _normalize_value(key: str, raw) -> str:
     if key == qqdaily.CONFIG_KEY:
-        return json.dumps(qqdaily.parse_configs(raw, patch=True), ensure_ascii=False, separators=(",", ":"))
+        patch = qqdaily.parse_configs(raw, patch=True, allow_short=True)
+        if patch.keys() - {qqdaily.GLOBAL_SCOPE}:
+            raise ValueError("QQ 日推请使用全局配置")
+        return json.dumps(patch, ensure_ascii=False, separators=(",", ":"))
     if key == "FNMUSIC_ONLINE_TRACK_LABEL":
         if not isinstance(raw, str) or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", raw):
             raise ValueError("在线歌曲标记须为单行文字或符号")
@@ -2291,6 +2294,44 @@ async def api_config_put(body: ConfigBody, request: Request):
             _config_save_deadline.reset(token)
 
 
+async def _resolve_qq_daily_links(raw: str, client: httpx.AsyncClient) -> str:
+    patch = qqdaily.parse_configs(raw, patch=True, allow_short=True)
+    resolved = {}
+    try:
+        async with asyncio.timeout(_save_remaining(8.0)):
+            for record in patch.values():
+                if record is None:
+                    continue
+                short = qqdaily.short_playlist_link(record["link"])
+                if not short:
+                    continue
+                if short not in resolved:
+                    target = short
+                    seen = set()
+                    for _ in range(4):
+                        if not target or target in seen:
+                            break
+                        seen.add(target)
+                        # Only request validated QQ short endpoints. Read the redirect
+                        # header without fetching the destination page or response body.
+                        async with client.stream("GET", target, follow_redirects=False) as response:
+                            location = response.headers.get("location") if response.is_redirect else None
+                        if not location:
+                            break
+                        location = urllib.parse.urljoin(target, location)
+                        identifier = qqdaily.playlist_id(location)
+                        if identifier:
+                            resolved[short] = qqdaily.canonical_playlist_link(identifier)
+                            break
+                        target = qqdaily.short_playlist_link(location)
+                    if short not in resolved:
+                        raise ValueError("QQ 分享链接未指向歌单，请在 QQ 音乐里重新复制歌单分享链接")
+                record["link"] = resolved[short]
+    except (httpx.HTTPError, TimeoutError):
+        raise ValueError("暂时无法展开 QQ 音乐分享短链接，请稍后再试") from None
+    return json.dumps(patch, ensure_ascii=False, separators=(",", ":"))
+
+
 async def _save_config(body: ConfigBody, request: Request, result: dict):
     before = read_env()
     if body.base_revision and body.base_revision != compute_config_revision(before):
@@ -2301,6 +2342,9 @@ async def _save_config(body: ConfigBody, request: Request, result: dict):
     supported_values = {key: value for key, value in supplied.items() if key not in RETIRED_CONFIG_KEYS}
     try:
         updates = validate_updates(supported_values)
+        if qqdaily.CONFIG_KEY in updates:
+            updates[qqdaily.CONFIG_KEY] = await _resolve_qq_daily_links(
+                updates[qqdaily.CONFIG_KEY], get_http(request))
     except ValueError as exc:
         return JSONResponse(content={"ok": False, "error": str(exc),
                                      "ignored_keys": ignored_keys}, status_code=400)
@@ -3067,7 +3111,7 @@ async def api_qq_daily(request: Request):
     except ValueError:
         body = None
     if (not isinstance(body, dict) or set(body) != {"scope", "refresh"}
-            or not isinstance(body["scope"], str) or not qqdaily.valid_scope(body["scope"])
+            or body["scope"] != qqdaily.GLOBAL_SCOPE
             or type(body["refresh"]) is not bool):
         raise HTTPException(status_code=400, detail="QQ 日推参数无效")
     result = await _try_maintenance_socket("POST", qqdaily.MAINTENANCE_PATH, body, timeout=20.0)

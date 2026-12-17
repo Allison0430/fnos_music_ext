@@ -11,7 +11,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
@@ -19,6 +19,7 @@ GUID = "online:playlist:qq-daily"
 FAKE_GUID = hashlib.md5(f"fnmusic-ext::{GUID}".encode()).hexdigest()
 NAME = "QQ 每日30首"
 CONFIG_KEY = "FNMUSIC_QQ_DAILY_BY_SCOPE"
+GLOBAL_SCOPE = "all"
 MAINTENANCE_PATH = "/api/maintenance/qq-daily"
 DEFAULT_ATTEMPTS = 5
 INTERVAL = 600
@@ -27,20 +28,56 @@ logger = logging.getLogger(__name__)
 
 
 def valid_scope(scope: str) -> bool:
-    return scope == "all" or bool(re.fullmatch(r"user:[a-zA-Z0-9_-]{1,128}", scope)
+    return scope == GLOBAL_SCOPE or bool(re.fullmatch(r"user:[a-zA-Z0-9_-]{1,128}", scope)
                                   and scope != "user:shared")
 
 
-def playlist_id(link: str) -> str:
+def _qq_https_url(link: str):
+    if not isinstance(link, str):
+        return None
+    link = link.strip()
+    if len(link) > 2048 or any(ord(char) <= 32 for char in link):
+        return None
     try:
-        parsed = urlsplit(link.strip())
+        parts = urlsplit(link)
     except ValueError:
+        return None
+    return parts if parts.scheme == "https" else None
+
+
+def playlist_id(link: str) -> str:
+    parts = _qq_https_url(link)
+    if parts is None:
         return ""
-    match = re.fullmatch(r"/n/ryqq(?:_v2)?/playlist/([0-9]{1,20})/?", parsed.path)
-    return match[1] if parsed.scheme == "https" and parsed.netloc == "y.qq.com" and match else ""
+    if parts.netloc == "i.y.qq.com" and parts.path == "/n2/m/share/details/taoge.html":
+        query = parse_qs(parts.query, keep_blank_values=True)
+        ids = query.get("id", []) + query.get("disstid", [])
+        return ids[0] if len(ids) == 1 and re.fullmatch(r"[0-9]{1,20}", ids[0]) else ""
+    patterns = {
+        "y.qq.com": r"/n/(?:ryqq(?:_v2)?/playlist/([0-9]{1,20})/?|yqq/playlist/([0-9]{1,20})\.html)",
+        "i2.y.qq.com": r"/a/playlist/([0-9]{1,20})/?",
+    }
+    pattern = patterns.get(parts.netloc)
+    match = re.fullmatch(pattern, parts.path) if pattern else None
+    return next(group for group in match.groups() if group) if match else ""
 
 
-def parse_configs(raw: str, *, patch: bool = False) -> dict:
+def short_playlist_link(link: str) -> str:
+    parts = _qq_https_url(link)
+    if (parts is None or parts.netloc not in {"c6.y.qq.com", "c.y.qq.com"}
+            or parts.path != "/base/fcgi-bin/u"):
+        return ""
+    tokens = parse_qs(parts.query, keep_blank_values=True).get("__", [])
+    if len(tokens) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tokens[0]):
+        return ""
+    return f"https://{parts.netloc}/base/fcgi-bin/u?__={tokens[0]}"
+
+
+def canonical_playlist_link(identifier: str) -> str:
+    return f"https://y.qq.com/n/ryqq/playlist/{identifier}"
+
+
+def parse_configs(raw: str, *, patch: bool = False, allow_short: bool = False) -> dict:
     try:
         data = json.loads(raw or "{}")
     except (TypeError, ValueError):
@@ -57,26 +94,24 @@ def parse_configs(raw: str, *, patch: bool = False) -> dict:
         if not isinstance(record, dict) or set(record) != {"link", "attempts"}:
             raise ValueError("QQ 日推账号配置无效")
         link, attempts = record["link"], record["attempts"]
-        identifier = playlist_id(link) if isinstance(link, str) else ""
-        if not identifier:
+        if allow_short and isinstance(link, str) and len(link) <= 4000:
+            urls = re.findall(r"""https://[^\s<>"'，。；！？（）()【】]+""", link)
+            if len(urls) == 1:
+                link = urls[0]
+        identifier = playlist_id(link)
+        normalized = canonical_playlist_link(identifier) if identifier else ""
+        if not normalized and allow_short:
+            normalized = short_playlist_link(link)
+        if not normalized:
             raise ValueError("请输入 QQ 音乐歌单的 HTTPS 分享链接")
         if type(attempts) is not int or not 1 <= attempts <= 144:
             raise ValueError("QQ 日推尝试次数须为 1 到 144 的整数")
-        result[scope] = {"link": f"https://y.qq.com/n/ryqq/playlist/{identifier}", "attempts": attempts}
+        result[scope] = {"link": normalized, "attempts": attempts}
     return result
 
 
 def china_day(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, SHANGHAI).date().isoformat()
-
-
-def account_scope(user_guid: str, sync_all: bool) -> str:
-    personal = f"user:{user_guid}"
-    return ("all" if sync_all else personal) if valid_scope(personal) else ""
-
-
-def scopes_for_mode(configs: dict, sync_all: bool):
-    return (scope for scope in configs if (scope == "all") == sync_all)
 
 
 def _atomic_write(path: Path, state: dict) -> None:

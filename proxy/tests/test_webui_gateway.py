@@ -631,19 +631,19 @@ def test_maintenance_real_unix_delegation(tmp_path, monkeypatch, prefix):
             assert data.startswith(b"HTTP/1.1 202")
             assert calls[-1] == ("POST", "/api/maintenance/llm-test", {})
             daily_path = prefix + "/api/maintenance/qq-daily"
-            daily_body = b'{"scope":"user:alice","refresh":true}'
+            daily_body = b'{"scope":"all","refresh":true}'
             data = await asyncio.to_thread(_request, gateway_path, _maintenance_request(
                 "POST", daily_path, daily_body, admin="false"))
             assert data.startswith(b"HTTP/1.1 403")
             data = await asyncio.to_thread(_request, gateway_path, _maintenance_request(
-                "POST", daily_path, b'{"scope":"user:alice","refresh":1}'))
+                "POST", daily_path, b'{"scope":"all","refresh":1}'))
             assert data.startswith(b"HTTP/1.1 400")
             assert calls[-1] == ("POST", "/api/maintenance/llm-test", {})
             data = await asyncio.to_thread(_request, gateway_path, _maintenance_request(
                 "POST", daily_path, daily_body))
             assert data.startswith(b"HTTP/1.1 202")
             assert calls[-1] == ("POST", "/api/maintenance/qq-daily",
-                                 {"scope": "user:alice", "refresh": True})
+                                 {"scope": "all", "refresh": True})
         finally:
             await maintenance.stop(server)
     asyncio.run(run())

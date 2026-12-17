@@ -151,9 +151,7 @@ def _validate_body(method: str, path: str, body):
 
 def validate_qq_daily(body) -> dict:
     if (not isinstance(body, dict) or set(body) != {"scope", "refresh"}
-            or not isinstance(body["scope"], str)
-            or not re.fullmatch(r"(?:all|user:[a-zA-Z0-9_-]{1,128})", body["scope"])
-            or body["scope"] == "user:shared" or type(body["refresh"]) is not bool):
+            or body["scope"] != "all" or type(body["refresh"]) is not bool):
         raise ValueError("QQ 日推参数无效")
     return body
 

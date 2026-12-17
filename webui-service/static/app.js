@@ -64,8 +64,8 @@ const LX_SOURCE_STATUS_LABEL = { success: "运行就绪", failed: "运行失败"
 let updateInfo = null;    // /api/update-check 结果（菜单红点 / NEW 标记 / 详情弹窗共用）
 let publicSelection = [];
 const QQ_DAILY_CONFIG_KEY = "FNMUSIC_QQ_DAILY_BY_SCOPE";
-let qqDailyDraft = {};
-const qqDailyChanges = new Set();
+let qqDailyDraft = null;
+let qqDailyChanged = false;
 let qqDailyStatusSeq = 0;
 let qqDailyBusy = false;
 let publicUsers = [];
@@ -877,11 +877,12 @@ function applyConfigToForm() {
   $("#qq-daily-section").hidden = !configSchema[QQ_DAILY_CONFIG_KEY];
   $("#qq-daily-enabled").checked = v.FNMUSIC_QQ_DAILY_ENABLED === "true";
   try {
-    qqDailyDraft = JSON.parse(v[QQ_DAILY_CONFIG_KEY] || "{}") || {};
+    qqDailyDraft = JSON.parse(v[QQ_DAILY_CONFIG_KEY] || "{}")?.all ?? null;
   } catch (_) {
-    qqDailyDraft = {};
+    qqDailyDraft = null;
   }
-  qqDailyChanges.clear();
+  qqDailyChanged = false;
+  renderQqDaily();
   const supportsSyncAll = Boolean(configSchema.FNMUSIC_PUBLIC_PLAYLISTS_SYNC_ALL);
   const syncAllEl = $("#public-playlists-sync-all");
   syncAllEl.disabled = !supportsSyncAll || !$("#public-playlists-enabled").checked;
@@ -1153,16 +1154,12 @@ function collectConfig() {
   }
   if (configSchema[QQ_DAILY_CONFIG_KEY]) {
     values.FNMUSIC_QQ_DAILY_ENABLED = $("#qq-daily-enabled").checked;
-    if (qqDailyChanges.size) {
-      const patch = {};
-      for (const scope of qqDailyChanges) {
-        const record = qqDailyDraft[scope];
-        if (record?.link && (!Number.isInteger(record.attempts) || record.attempts < 1 || record.attempts > 144)) {
-          throw new Error("QQ 日推尝试次数须为 1 到 144 的整数");
-        }
-        patch[scope] = record?.link ? record : null;
+    if (qqDailyChanged) {
+      const record = qqDailyDraft?.link ? qqDailyDraft : null;
+      if (record && (!Number.isInteger(record.attempts) || record.attempts < 1 || record.attempts > 144)) {
+        throw new Error("QQ 日推尝试次数须为 1 到 144 的整数");
       }
-      values[QQ_DAILY_CONFIG_KEY] = JSON.stringify(patch);
+      values[QQ_DAILY_CONFIG_KEY] = JSON.stringify({all: record});
     }
   }
   Object.assign(values, userStorageConfigPatch());
@@ -1932,10 +1929,6 @@ $("#netease-users-select-all").addEventListener("click", () => setAllNeteaseReci
 $("#netease-users-clear").addEventListener("click", () => setAllNeteaseRecipients(false));
 $("#netease-users-retry").addEventListener("click", () => loadMusicUsers());
 
-function qqDailyScope() {
-  return publicSyncAll ? "all" : (publicUsersReady && publicUserGuid ? publicSelectionTarget() : "");
-}
-
 function qqDailyEnabled() {
   return Boolean(configSchema[QQ_DAILY_CONFIG_KEY] && $("#qq-daily-enabled").checked);
 }
@@ -1960,24 +1953,17 @@ function qqDailyStatusMessage(status) {
   return parts.join(" · ");
 }
 
-function qqDailySaved(scope) {
-  return Boolean(scope && qqDailyDraft[scope]?.link && !qqDailyChanges.has(scope)
-    && configValues.FNMUSIC_QQ_DAILY_ENABLED === "true"
-    && publicSyncAll === (configValues.FNMUSIC_PUBLIC_PLAYLISTS_SYNC_ALL === "true"));
+function qqDailySaved() {
+  return Boolean(qqDailyDraft?.link && !qqDailyChanged && configValues.FNMUSIC_QQ_DAILY_ENABLED === "true");
 }
 
 async function loadQqDailyStatus(refresh = false) {
   if (!qqDailyEnabled() || qqDailyBusy) return;
-  const scope = qqDailyScope();
   const label = $("#qq-daily-status");
   const button = $("#qq-daily-refresh");
   const seq = ++qqDailyStatusSeq;
-  button.disabled = !qqDailySaved(scope);
-  if (!scope) {
-    label.textContent = "请在下方选择要显示歌单的飞牛音乐账号。";
-    return;
-  }
-  if (!qqDailySaved(scope)) {
+  button.disabled = !qqDailySaved();
+  if (!qqDailySaved()) {
     label.textContent = "填写分享链接并保存后开始刷新。";
     return;
   }
@@ -1990,28 +1976,23 @@ async function loadQqDailyStatus(refresh = false) {
     const data = await api("/api/maintenance/qq-daily", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({scope, refresh}),
+      body: JSON.stringify({scope: "all", refresh}),
     }, 23000);
     if (seq === qqDailyStatusSeq) label.textContent = qqDailyStatusMessage(data.status);
   } catch (error) {
     if (seq === qqDailyStatusSeq) label.textContent = error.message;
   } finally {
     if (refresh) qqDailyBusy = false;
-    if (seq === qqDailyStatusSeq) button.disabled = !qqDailySaved(scope);
+    if (seq === qqDailyStatusSeq) button.disabled = !qqDailySaved();
     else if (refresh) void loadQqDailyStatus();
   }
 }
 
 function renderQqDaily() {
   const enabled = qqDailyEnabled();
-  const scope = qqDailyScope();
   $("#qq-daily-settings").hidden = !enabled;
-  const record = qqDailyDraft[scope];
-  for (const [id, value] of [["#qq-daily-link", record?.link || ""],
-                             ["#qq-daily-attempts", record?.attempts ?? 5]]) {
-    $(id).value = value;
-    $(id).disabled = !scope;
-  }
+  $("#qq-daily-link").value = qqDailyDraft?.link || "";
+  $("#qq-daily-attempts").value = qqDailyDraft?.attempts ?? 5;
   if (qqDailyBusy) {
     qqDailyStatusSeq++;
     $("#qq-daily-refresh").disabled = true;
@@ -2023,14 +2004,12 @@ function renderQqDaily() {
 }
 
 function editQqDaily() {
-  const scope = qqDailyScope();
-  if (!scope) return;
   const attempts = $("#qq-daily-attempts").value;
-  qqDailyDraft[scope] = {
+  qqDailyDraft = {
     link: $("#qq-daily-link").value.trim(),
     attempts: attempts ? Number(attempts) : NaN,
   };
-  qqDailyChanges.add(scope);
+  qqDailyChanged = true;
   markDirty("QQ 日推配置待保存");
   void loadQqDailyStatus();
 }
@@ -2040,15 +2019,14 @@ $("#qq-daily-attempts").addEventListener("input", editQqDaily);
 $("#qq-daily-refresh").addEventListener("click", () => loadQqDailyStatus(true));
 $("#qq-daily-enabled").addEventListener("change", () => {
   markDirty("QQ 日推配置待保存");
-  renderMusicUsers();
+  renderQqDaily();
 });
 
 function renderMusicUsers() {
   const panel = $("#public-users-panel");
   if (!panel) return;
   const perUser = !!configSchema.FNMUSIC_PUBLIC_PLAYLISTS_BY_USER;
-  renderQqDaily();
-  const enabled = $("#public-playlists-enabled").checked || qqDailyEnabled();
+  const enabled = $("#public-playlists-enabled").checked;
   panel.hidden = !perUser || !enabled;
   if (!perUser) return;
   const selector = $("#public-user");
@@ -2064,7 +2042,7 @@ function renderMusicUsers() {
     ? "正在配置所有用户共享的歌单；个人配置已保留。"
     : (publicUsersReady
       ? (publicUsers.length
-        ? `共 ${publicUsers.length} 位有效用户。先选择用户，再配置歌单；新用户默认没有公共歌单。`
+        ? `共 ${publicUsers.length} 位有效用户。请选择要配置歌单的账号。`
         : "飞牛音乐中还没有有效用户。请先登录飞牛音乐，再刷新用户。")
       : $("#public-users-note").textContent);
 }

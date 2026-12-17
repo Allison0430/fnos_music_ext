@@ -48,14 +48,52 @@ CUSTOM_KEY='keepme'
 """
 
 
-def test_qq_daily_attempts_save_only_updates_selected_account(env_file):
+def test_qq_daily_attempts_save_leaves_previous_personal_setting_intact(env_file):
     key = webui.qqdaily.CONFIG_KEY
     original = {"link": "https://y.qq.com/n/ryqq/playlist/123", "attempts": 5}
     env_file.write_text(BASE_ENV + f"{key}='{json.dumps({'all': original, 'user:alice': original})}'\n",
                         encoding="utf-8")
     updated = {**original, "attempts": 3}
-    webui.write_env(webui.validate_updates({key: json.dumps({"user:alice": updated})}))
-    assert json.loads(webui.read_env()[key]) == {"all": original, "user:alice": updated}
+    webui.write_env(webui.validate_updates({key: json.dumps({"all": updated})}))
+    assert json.loads(webui.read_env()[key]) == {"all": updated, "user:alice": original}
+
+
+@pytest.mark.parametrize("location, status", [
+    ("https://i.y.qq.com/n2/m/share/details/taoge.html?channelId=100&id=123", 200),
+    ("https://i.y.qq.com/n2/m/share/details/song.html?id=123", 400),
+    ("https://i.y.qq.com.evil.test/n2/m/share/details/taoge.html?id=123", 400),
+])
+def test_qq_daily_short_link_save_only_accepts_qq_playlist_redirect(env_file, svctl, location, status):
+    key = webui.qqdaily.CONFIG_KEY
+    link = "https://c6.y.qq.com/base/fcgi-bin/u?__=Example12"
+    calls = []
+
+    def reply(request):
+        calls.append(str(request.url))
+        return httpx.Response(302, headers={"Location": location})
+
+    _mock_http(reply)
+    before = env_file.read_bytes()
+    with authed_client() as client:
+        response = client.put("/api/config", json={"values": {
+            key: json.dumps({"all": {"link": f"分享歌单 {link}（来自 QQ 音乐）", "attempts": 5}}),
+        }})
+    assert calls[0] == link
+    assert link in calls and sum(url == link for url in calls) == 1
+    assert location not in calls
+    assert response.status_code == status, response.text
+    if status == 200:
+        assert json.loads(webui.read_env()[key]) == {
+            "all": {"link": "https://y.qq.com/n/ryqq/playlist/123", "attempts": 5},
+        }
+    else:
+        assert env_file.read_bytes() == before
+
+
+def test_qq_daily_mobile_playlist_id_rejects_ambiguous_query():
+    base = "https://i.y.qq.com/n2/m/share/details/taoge.html"
+    assert webui.qqdaily.playlist_id(base + "?id=123&id=456") == ""
+    assert webui.qqdaily.playlist_id("https://i2.y.qq.com/a/playlist/456") == "456"
 
 
 def test_public_user_save_waits_for_migration(env_file):

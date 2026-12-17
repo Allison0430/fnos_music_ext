@@ -44,4 +44,17 @@ altered = fake(head, {"proxy/sidebar_order.py": b"# simulated removal\n"})
 rejected(lambda: guard(base, head, altered), "Custom lines changed")
 workflow = fake(tip, {".github/workflows/example.yml": b"invalid\n"})
 rejected(lambda: candidate(head, workflow, "v3.4.1"), "automation")
-print("PASS: duplicate, historical conflict, clean merge, prerelease, custom loss, workflow change")
+# Keep fork notes separate so a release can replace the upstream manifest cleanly.
+stable = "56419bb7b2efaf6797957e1a302792bf0ecbe8af"
+notes_path = "docs/fork-music-compatibility.md"
+fork = fake(stable, {notes_path: b"Fork compatibility history\n"})
+manifest = git("show", stable + ":FNMUSIC_COMPAT.json")
+next_manifest = manifest.replace(b"3.4.1-0", b"3.4.2-0").replace(b"2026-12-17", b"2026-12-18")
+require(next_manifest != manifest, "Expected upstream compatibility change")
+next_stable = fake(stable, {"VERSION": b"3.4.2-0\n", "FNMUSIC_COMPAT.json": next_manifest})
+tree, changed = candidate(fork, next_stable, "v3.4.2")
+require(changed and git("show", tree + ":FNMUSIC_COMPAT.json") == next_manifest,
+        "Upstream compatibility update did not merge")
+require(git("show", tree + ":" + notes_path) == b"Fork compatibility history\n",
+        "Fork compatibility notes were lost")
+print("PASS: duplicate, historical conflict, clean merge, prerelease, custom loss, workflow change, separate compatibility notes")

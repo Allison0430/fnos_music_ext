@@ -17,6 +17,7 @@ proxy/*
 !proxy/fnlog.py
 !proxy/netease_legacy.py
 !proxy/publicplaylists.py
+!proxy/qqdaily.py
 !proxy/version.py
 !proxy/llm_usage.py
 !proxy/media_url.py

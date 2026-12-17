@@ -1,0 +1,178 @@
+"""Configuration, refresh policy and durable snapshots for QQ 每日30首."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
+from zoneinfo import ZoneInfo
+
+GUID = "online:playlist:qq-daily"
+FAKE_GUID = hashlib.md5(f"fnmusic-ext::{GUID}".encode()).hexdigest()
+NAME = "QQ 每日30首"
+CONFIG_KEY = "FNMUSIC_QQ_DAILY_BY_SCOPE"
+MAINTENANCE_PATH = "/api/maintenance/qq-daily"
+DEFAULT_ATTEMPTS = 5
+INTERVAL = 600
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+logger = logging.getLogger(__name__)
+
+
+def valid_scope(scope: str) -> bool:
+    return scope == "all" or bool(re.fullmatch(r"user:[a-zA-Z0-9_-]{1,128}", scope)
+                                  and scope != "user:shared")
+
+
+def playlist_id(link: str) -> str:
+    try:
+        parsed = urlsplit(link.strip())
+    except ValueError:
+        return ""
+    match = re.fullmatch(r"/n/ryqq(?:_v2)?/playlist/([0-9]{1,20})/?", parsed.path)
+    return match[1] if parsed.scheme == "https" and parsed.netloc == "y.qq.com" and match else ""
+
+
+def parse_configs(raw: str, *, patch: bool = False) -> dict:
+    try:
+        data = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        raise ValueError("QQ 日推配置不是有效 JSON") from None
+    if not isinstance(data, dict) or len(data) > 512:
+        raise ValueError("QQ 日推配置无效")
+    result = {}
+    for scope, record in data.items():
+        if not valid_scope(scope):
+            raise ValueError("QQ 日推账号配置无效")
+        if patch and record is None:
+            result[scope] = None
+            continue
+        if not isinstance(record, dict) or set(record) != {"link", "attempts"}:
+            raise ValueError("QQ 日推账号配置无效")
+        link, attempts = record["link"], record["attempts"]
+        identifier = playlist_id(link) if isinstance(link, str) else ""
+        if not identifier:
+            raise ValueError("请输入 QQ 音乐歌单的 HTTPS 分享链接")
+        if type(attempts) is not int or not 1 <= attempts <= 144:
+            raise ValueError("QQ 日推尝试次数须为 1 到 144 的整数")
+        result[scope] = {"link": f"https://y.qq.com/n/ryqq/playlist/{identifier}", "attempts": attempts}
+    return result
+
+
+def china_day(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, SHANGHAI).date().isoformat()
+
+
+def account_scope(user_guid: str, sync_all: bool) -> str:
+    personal = f"user:{user_guid}"
+    return ("all" if sync_all else personal) if valid_scope(personal) else ""
+
+
+def scopes_for_mode(configs: dict, sync_all: bool):
+    return (scope for scope in configs if (scope == "all") == sync_all)
+
+
+def _atomic_write(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".qq-daily-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(state, file, ensure_ascii=False, separators=(",", ":"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+class DailyPlaylist:
+    def __init__(self, root, fetch, clock=time.time):
+        self.root = Path(root) / "qq-daily"
+        self.fetch = fetch
+        self.clock = clock
+        self.locks = WeakValueDictionary()
+
+    def _path(self, scope: str, config: dict) -> Path:
+        key = hashlib.sha256(f"{scope}:{playlist_id(config['link'])}".encode()).hexdigest()
+        return self.root / f"{key}.json"
+
+    def _read(self, path: Path) -> dict:
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def snapshot(self, scope: str, config: dict) -> dict:
+        return self._read(self._path(scope, config)).get("snapshot", {})
+
+    def status(self, scope: str, config: dict) -> dict:
+        state = self._read(self._path(scope, config))
+        snapshot = state.get("snapshot", {})
+        now = self.clock()
+        day = china_day(now)
+        run = state.get("run", {}) if state.get("run", {}).get("day") == day else {}
+        today = snapshot.get("day") == day
+        count = run.get("attempts", 0)
+        limit = config["attempts"]
+        due = max(now, run.get("automatic_at", 0) + INTERVAL)
+        return {"day": day, "source_day": snapshot.get("day"), "observed_day": run.get("observed_day"),
+                "track_count": len(snapshot.get("tracks", [])), "attempts": count, "limit": limit,
+                "reason": run.get("reason", "ready" if today else "waiting"),
+                "checked_at": run.get("checked_at"),
+                "next_at": None if today or count >= limit or china_day(due) != day else due}
+
+    async def refresh(self, scope: str, config: dict, *, manual: bool = False) -> dict:
+        path = self._path(scope, config)
+        lock = self.locks.get(path)
+        if lock is None:
+            lock = self.locks[path] = asyncio.Lock()
+        if lock.locked():
+            return {**self.status(scope, config), "busy": True}
+        async with lock:
+            state = self._read(path)
+            now = self.clock()
+            day = china_day(now)
+            run = state.get("run", {})
+            if run.get("day") != day:
+                run = {"day": day, "attempts": 0}
+                state["run"] = run
+            if not manual and (state.get("snapshot", {}).get("day") == day
+                               or run["attempts"] >= config["attempts"]
+                               or now < run.get("automatic_at", 0) + INTERVAL):
+                return self.status(scope, config)
+            if not manual:
+                run.update(attempts=run["attempts"] + 1, automatic_at=now)
+            run.update(checked_at=now, reason="interrupted", observed_day=None)
+            _atomic_write(path, state)
+
+            try:
+                payload = await self.fetch(playlist_id(config["link"]))
+                timestamp = payload.get("updated_at")
+                observed = china_day(timestamp) if type(timestamp) is int and timestamp > 0 else None
+                rows = payload.get("tracks")
+                run["observed_day"] = observed
+                if observed != day or china_day(self.clock()) != day:
+                    run["reason"] = "source_date" if observed else "missing_date"
+                elif not isinstance(rows, list) or len(rows) != 30 or not all(
+                    isinstance(row, dict) and isinstance(row.get("id"), str)
+                    and re.fullmatch(r"lx:tx:[A-Za-z0-9]+", row["id"]) for row in rows
+                ) or len({row["id"] for row in rows}) != 30:
+                    run["reason"] = "incomplete"
+                else:
+                    state["snapshot"] = {"day": day, "updated_at": timestamp,
+                                         "cover": payload.get("cover") or "", "tracks": rows}
+                    run["reason"] = "ready"
+            except Exception as error:
+                # HTTP exceptions can contain remote URLs. Log the class only.
+                logger.warning("QQ daily fetch failed: %s", type(error).__name__)
+                run["reason"] = "network"
+            _atomic_write(path, state)
+            return self.status(scope, config)

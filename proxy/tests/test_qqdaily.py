@@ -1,0 +1,107 @@
+import asyncio
+import json
+from datetime import datetime
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from proxy import app as proxy_app
+from proxy import qqdaily
+
+
+def rows(prefix="A", count=30):
+    return [
+        {"id": f"lx:tx:{prefix}{i}", "source": "lx", "lx_source": "tx",
+         "title": f"{prefix} song {i}", "artist": "Artist", "duration_s": 180}
+        for i in range(count)
+    ]
+
+
+@pytest.mark.parametrize("url", ["https://y.qq.com.evil.test/n/ryqq/playlist/123",
+                                 "https://y.qq.com@evil.test/n/ryqq/playlist/123",
+                                 "https://y.qq.com/n/ryqq/songDetail/123"])
+def test_config_rejects_non_playlist_url(url):
+    with pytest.raises(ValueError, match="分享链接"):
+        qqdaily.parse_configs(json.dumps({"all": {"link": url, "attempts": 5}}))
+    assert qqdaily.account_scope("shared", True) == ""
+    assert qqdaily.account_scope("alice", True) == "all"
+    assert qqdaily.account_scope("alice", False) == "user:alice"
+
+
+def test_schedule_persists_limit_preserves_snapshot_and_allows_manual_retry(tmp_path):
+    now = datetime(2026, 12, 17, tzinfo=qqdaily.SHANGHAI).timestamp()
+    original = now
+    config = {"link": "https://y.qq.com/n/ryqq/playlist/123", "attempts": 2}
+    fetch = AsyncMock()
+
+    async def run():
+        nonlocal now
+        service = qqdaily.DailyPlaylist(tmp_path, fetch, lambda: now)
+        fetch.return_value = {"updated_at": int(now), "tracks": rows()}
+        assert (await service.refresh("all", config))["reason"] == "ready"
+        assert (await service.refresh("all", config))["attempts"] == 1
+        now += 86400
+        assert (await service.refresh("all", config))["reason"] == "source_date"
+        restarted = qqdaily.DailyPlaylist(tmp_path, fetch, lambda: now)
+        now += qqdaily.INTERVAL - 1
+        assert (await restarted.refresh("all", config))["attempts"] == 1
+        assert fetch.await_count == 2
+        now += 1
+        fetch.return_value = {"updated_at": int(now), "tracks": rows("B", count=29)}
+        exhausted = await restarted.refresh("all", config)
+        assert exhausted["source_day"] == qqdaily.china_day(original)
+        assert exhausted["reason"] == "incomplete"
+        assert exhausted["attempts"] == 2
+        assert exhausted["next_at"] is None
+        now += qqdaily.INTERVAL
+        await restarted.refresh("all", config)
+        assert fetch.await_count == 3
+        fetch.return_value = {"updated_at": int(now), "tracks": rows("B")}
+        recovered = await restarted.refresh("all", config, manual=True)
+        assert recovered["attempts"] == 2
+        assert recovered["reason"] == "ready"
+        assert restarted.snapshot("all", config)["tracks"] == rows("B")
+        assert not restarted.snapshot("user:alice", config)
+
+    asyncio.run(run())
+
+
+def test_virtual_playlist_is_private_and_keeps_qq_track_order(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 17, tzinfo=qqdaily.SHANGHAI).timestamp()
+    config = {"link": "https://y.qq.com/n/ryqq/playlist/123", "attempts": 5}
+    fetch = AsyncMock(return_value={"updated_at": int(now), "tracks": rows()})
+    service = qqdaily.DailyPlaylist(tmp_path, fetch, lambda: now)
+    asyncio.run(service.refresh("user:alice", config))
+    monkeypatch.setattr(proxy_app.app.state, "qq_daily_service", service, raising=False)
+    monkeypatch.setitem(proxy_app.CONF, "qq_daily_enabled", True)
+    monkeypatch.setitem(proxy_app.CONF, "qq_daily_by_scope", json.dumps({"user:alice": config}))
+    monkeypatch.setitem(proxy_app.CONF, "public_playlists_sync_all", False)
+    monkeypatch.setitem(proxy_app.CONF, "public_playlists_enabled", False)
+    monkeypatch.setattr(proxy_app, "_recommend_injectable_kinds", lambda user: [])
+    monkeypatch.setattr(proxy_app, "_netease_account_playlist_allowed", lambda user: False)
+    monkeypatch.setattr(proxy_app, "_observe_official_playlists", AsyncMock())
+    monkeypatch.setattr(proxy_app, "_online_favorite_set_for_user", AsyncMock(return_value=set()))
+    monkeypatch.setattr(proxy_app.sidebar_order, "apply_sidebar_order", lambda *args, **kwargs: None)
+
+    async def auth(request, _upstream):
+        return True, request.headers["x-test-user"], None
+
+    monkeypatch.setattr(proxy_app, "_probe_upstream_auth", auth)
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, json={"code": 0, "data": {"list": [], "total": 0}}))
+    monkeypatch.setattr(proxy_app.app.state, "upstream_client",
+                        httpx.AsyncClient(transport=transport, base_url="http://unix"), raising=False)
+    client = TestClient(proxy_app.app)
+    alice, bob = {"x-test-user": "alice"}, {"x-test-user": "bob"}
+    assert client.get("/music/api/v1/playlist/list", headers=alice).json()["data"]["list"][0]["name"] == qqdaily.NAME
+    assert client.get("/music/api/v1/playlist/list", headers=bob).json()["data"]["list"] == []
+    guid = qqdaily.FAKE_GUID
+    assert client.get(f"/music/api/v1/playlist/detail?guid={guid}", headers=bob).json()["code"] != 0
+    assert client.get(f"/music/api/v1/playlist/detail?guid={guid}", headers=alice).json()["data"]["guid"] == guid
+    url = f"/music/api/v1/track/playlist-detail/list?playlistGUID={guid}&page=2&size=10"
+    result = client.get(url, headers=alice).json()["data"]
+    assert result["total"] == 30
+    assert [track["title"].removeprefix("☁️ ") for track in result["list"]] == [row["title"] for row in rows()[10:20]]
+    assert client.get(url, headers=bob).json()["code"] != 0

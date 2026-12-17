@@ -298,6 +298,20 @@
           <div class="card-title"><span>首页推荐歌单</span><button class="help-btn" type="button" data-help="recommend" aria-label="推荐与公共歌单帮助">?</button></div>
           <label class="switch-row"><span>显示「热门榜单」<span class="sub">在飞牛音乐首页展示飙升榜、新歌榜等热门精选</span></span><input type="checkbox" id="recommend-hot"></label>
           <label class="switch-row"><span>显示「每日推荐」<span class="sub">每日更新，可由网易原生、AI 或本地曲库生成</span></span><input type="checkbox" id="recommend-daily"></label>
+          <div id="qq-daily-section" hidden>
+            <label class="switch-row"><span>显示「QQ 每日30首」<span class="sub">从 QQ 音乐分享链接每天更新</span></span><input type="checkbox" id="qq-daily-enabled"></label>
+            <div id="qq-daily-settings" class="stack" hidden>
+              <label class="field"><span>QQ 音乐歌单分享链接</span>
+                <input class="input" id="qq-daily-link" type="url" inputmode="url" placeholder="https://y.qq.com/n/ryqq/playlist/…"></label>
+              <label class="field"><span>每日自动尝试次数</span>
+                <input class="input" id="qq-daily-attempts" type="number" min="1" max="144" step="1" value="5"></label>
+              <p class="hint">北京时间 00:00 首次尝试，未成功时每 10 分钟再试。</p>
+              <div class="btn-row">
+                <button class="btn" id="qq-daily-refresh" type="button" disabled>立即刷新</button>
+                <span class="hint" id="qq-daily-status" role="status"></span>
+              </div>
+            </div>
+          </div>
           <label class="switch-row"><span>启用「精选公共歌单」<span class="sub">订阅各平台官方榜单与分类歌单，可按飞牛音乐用户分别配置</span></span><input type="checkbox" id="public-playlists-enabled"></label>
           <div id="public-users-panel" class="stack" hidden>
             <label class="switch-row"><span>同步全部用户<span class="sub">勾选后所有用户共用同一份歌单，个人配置会独立保留</span></span><input type="checkbox" id="public-playlists-sync-all" disabled></label>

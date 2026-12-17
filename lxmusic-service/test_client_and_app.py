@@ -2779,3 +2779,49 @@ def test_search_accepts_lxserver_v2_paged_payload():
         items = asyncio.run(run())
         assert len(items) == 1, f"payload form {type(payload).__name__} lost results"
         assert items[0]["id"] == "lx:kw:228908"
+
+
+def test_qq_daily_retains_provider_date_and_paginates(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    stamp = 1797437102
+    tracks = [{"songmid": f"QQ{i}", "name": f"Song {i}", "singer": "Artist"}
+              for i in range(30)]
+    fetch = AsyncMock(side_effect=[
+        {"list": tracks[:20], "total": 30, "info": {"mtime": stamp}},
+        {"list": tracks[20:], "total": 30, "info": {"mtime": stamp}},
+    ])
+    monkeypatch.setattr(lxapp.LXSERVER, "get_song_list_detail", fetch, raising=False)
+    monkeypatch.setattr(lxapp.LXSERVER, "cache_song_info", lambda *_args: None, raising=False)
+    monkeypatch.setattr(lxapp, "_cache_put", lambda *_args: None)
+    result = asyncio.run(lxapp.qq_daily_tracks("123"))
+    assert result["updated_at"] == stamp
+    assert [track["id"] for track in result["tracks"]] == [f"lx:tx:QQ{i}" for i in range(30)]
+    fetch.assert_awaited_with("tx", "123", page=2)
+
+
+def test_qq_daily_retrieves_omitted_date_only_for_identical_source_order(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    mids = [f"QQ{i}" for i in range(30)]
+    raw = [{"songmid": mid, "name": mid, "singer": "Artist"} for mid in mids]
+    fetch = AsyncMock(return_value={"list": raw, "total": 30, "info": {}})
+    monkeypatch.setattr(lxapp.LXSERVER, "get_song_list_detail", fetch, raising=False)
+    monkeypatch.setattr(lxapp.LXSERVER, "cache_song_info", lambda *_args: None, raising=False)
+    monkeypatch.setattr(lxapp, "_cache_put", lambda *_args: None)
+    post = AsyncMock()
+    monkeypatch.setattr(lxapp, "get_http", lambda *_args: SimpleNamespace(post=post))
+
+    def reply(sequence):
+        return httpx.Response(200, request=httpx.Request("POST", "https://u.y.qq.com"), json={
+            "code": 0, "req_1": {"code": 0, "data": {
+                "total_song_num": 30, "songlist": [{"mid": mid} for mid in sequence],
+                "dirinfo": {"mtime": 1797437102, "picurl": "https://y.gtimg.cn/example.jpg"},
+            }},
+        })
+
+    post.return_value = reply(mids)
+    assert asyncio.run(lxapp.qq_daily_tracks("123"))["updated_at"] == 1797437102
+    post.return_value = reply(reversed(mids))
+    assert asyncio.run(lxapp.qq_daily_tracks("123"))["updated_at"] is None

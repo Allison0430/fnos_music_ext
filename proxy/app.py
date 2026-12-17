@@ -76,7 +76,7 @@ try:
     from .media_url import hostname_for_log, validate_media_url
     from . import nmplaylists as nmpl
     from . import publicplaylists as pubpl
-    from . import sidebar_order
+    from . import qqdaily, sidebar_order
     from . import playlistsearch
     from . import transcode as tc
     from . import playback_cache as pbc
@@ -110,7 +110,7 @@ except ImportError:  # uvicorn --app-dir proxy
     from media_url import hostname_for_log, validate_media_url  # type: ignore
     import nmplaylists as nmpl  # type: ignore
     import publicplaylists as pubpl  # type: ignore
-    import sidebar_order  # type: ignore
+    import qqdaily, sidebar_order  # type: ignore
     import playlistsearch  # type: ignore
     import transcode as tc  # type: ignore
     import playback_cache as pbc  # type: ignore
@@ -405,6 +405,8 @@ CONF = {
     "public_playlists_sync_all": os.environ.get("FNMUSIC_PUBLIC_PLAYLISTS_SYNC_ALL", "false").lower() in ("true", "1", "yes"),
     "public_playlists_selection": os.environ.get("FNMUSIC_PUBLIC_PLAYLISTS_SELECTION", ""),
     "public_playlists_by_user": os.environ.get("FNMUSIC_PUBLIC_PLAYLISTS_BY_USER", ""),
+    "qq_daily_enabled": os.environ.get("FNMUSIC_QQ_DAILY_ENABLED", "false").lower() in ("true", "1", "yes"),
+    "qq_daily_by_scope": os.environ.get(qqdaily.CONFIG_KEY, ""),
     # 网易账号歌单注入（2.6.0）：默认关；需网易盒子启用并扫码登录，
     # 音乐页在热门推荐与官方歌单之间展示账号自建歌单（只读，不回写网易）
     "netease_my_playlists": os.environ.get("FNMUSIC_NETEASE_MY_PLAYLISTS", "false").lower() in ("true", "1", "yes"),
@@ -784,6 +786,8 @@ _ENV_WATCH_KEYS: dict[str, tuple[str, str]] = {
     "FNMUSIC_PUBLIC_PLAYLISTS_SYNC_ALL": ("public_playlists_sync_all", "bool"),
     "FNMUSIC_PUBLIC_PLAYLISTS_SELECTION": ("public_playlists_selection", "str"),
     "FNMUSIC_PUBLIC_PLAYLISTS_BY_USER": ("public_playlists_by_user", "str"),
+    "FNMUSIC_QQ_DAILY_ENABLED": ("qq_daily_enabled", "bool"),
+    qqdaily.CONFIG_KEY: ("qq_daily_by_scope", "str"),
     "FNMUSIC_NETEASE_MY_PLAYLISTS": ("netease_my_playlists", "bool"),
     NETEASE_PLAYLIST_RECIPIENTS_KEY: ("netease_playlist_user_guids", "netease_playlist_guids"),
     "FNMUSIC_NETEASE_PLAYLIST_RESIDENT": ("netease_playlist_resident", "bool"),
@@ -5819,6 +5823,8 @@ def ensure_registry_warm() -> None:
 def resolve_real_guid(candidate: str) -> str:
     if not candidate:
         return candidate
+    if candidate in (qqdaily.FAKE_GUID, "track_" + qqdaily.FAKE_GUID):
+        return qqdaily.GUID
     if candidate in _FAKE_GUID_REVERSE:
         return _FAKE_GUID_REVERSE[candidate]
     if candidate.startswith("track_") and len(candidate) > 6:
@@ -6044,6 +6050,8 @@ def build_metadata_payload(guid: str, data: dict | None) -> dict:
 
 
 def _conf_log_value(key: str, value: Any) -> Any:
+    if key == "qq_daily_by_scope":
+        return "***" if value else ""
     if key == "netease_playlist_user_guids":
         return "未初始化" if value is None else f"{len(value)} 位用户"
     lowered = key.lower()
@@ -6869,8 +6877,69 @@ async def _start_playback_cache_manual_clear() -> tuple[int, dict]:
     return 202, {"ok": True, "job": dict(job)}
 
 
+async def _fetch_qq_daily(playlist_id: str) -> dict:
+    response = await get_lx_client(app).get(f"/api/v1/qq-daily/{playlist_id}", timeout=15.0)
+    response.raise_for_status()
+    return response.json()
+
+
+def _qq_daily_service() -> qqdaily.DailyPlaylist:
+    service = getattr(app.state, "qq_daily_service", None)
+    if service is None:
+        service = qqdaily.DailyPlaylist(_HOME, _fetch_qq_daily)
+        app.state.qq_daily_service = service
+    return service
+
+
+def _qq_daily_configs() -> dict:
+    if not CONF.get("qq_daily_enabled"):
+        return {}
+    try:
+        return qqdaily.parse_configs(CONF.get("qq_daily_by_scope", ""))
+    except ValueError:
+        return {}
+
+
+def _qq_daily_snapshot(user_guid: str) -> dict:
+    scope = qqdaily.account_scope(user_guid, bool(CONF.get("public_playlists_sync_all")))
+    config = _qq_daily_configs().get(scope)
+    return _qq_daily_service().snapshot(scope, config) if config else {}
+
+
+async def _qq_daily_scheduler() -> None:
+    while True:
+        if CONF.get("lx_enabled"):
+            configs = _qq_daily_configs()
+            for scope in qqdaily.scopes_for_mode(configs, bool(CONF.get("public_playlists_sync_all"))):
+                try:
+                    await _qq_daily_service().refresh(scope, configs[scope])
+                except OSError as error:
+                    logger.warning("QQ daily state update failed: %s", type(error).__name__)
+        await asyncio.sleep(15)
+
+
+def _qq_daily_card(snapshot: dict, raw_guid: str = "") -> dict:
+    timestamp = snapshot["updated_at"]
+    card = _playlist_public_fields({
+        "guid": qqdaily.GUID, "name": qqdaily.NAME, "trackCount": len(snapshot["tracks"]),
+        "createdAt": timestamp, "updatedAt": timestamp,
+    })
+    return _align_playlist_card_guid(card, raw_guid)
+
+
 async def _maintenance_request(method: str, path: str, body: dict) -> tuple[int, dict]:
     global _maintenance_task, _organize_task, _last_organize_job
+    if method == "POST" and path == qqdaily.MAINTENANCE_PATH:
+        scope = body["scope"]
+        configs = _qq_daily_configs()
+        config = configs.get(scope)
+        if not config or scope not in qqdaily.scopes_for_mode(configs, bool(CONF.get("public_playlists_sync_all"))):
+            return 200, {"ok": True, "status": None}
+        if body["refresh"] and not CONF.get("lx_enabled"):
+            return 409, {"ok": False, "error": "请先启用洛雪 QQ 音源"}
+        service = _qq_daily_service()
+        status = await service.refresh(scope, config, manual=True) if body["refresh"] else service.status(scope, config)
+        return 200, {"ok": True, "status": status}
     if method == "POST" and path == SIDEBAR_ORDER_PATH:
         return sidebar_order.manage(_HOME, body)
     if path == PLAYLIST_DOWNLOAD_PATH:
@@ -7084,6 +7153,7 @@ async def lifespan(fastapi_app: FastAPI):
     if not takeover_managed:
         listener_ready.set()
     playback_cache_task = None
+    qq_daily_task = None
     created_upstream = False
     created_musicdl = False
     created_musicbox = False
@@ -7200,6 +7270,7 @@ async def lifespan(fastapi_app: FastAPI):
             env_task = start_background(_env_watch_loop)
         liked_task = start_background(_liked_scheduler_loop, fastapi_app)
         playback_cache_task = start_background(_playback_cache_auto_loop)
+        qq_daily_task = start_background(_qq_daily_scheduler)
 
     # 预热 平台→激活脚本名 映射：首次搜索的标记渲染是同步读缓存，映射刷新又是
     # 搜索触发的后台任务，冷启动时来不及完成，第一屏会全部退回 [lx-平台]。
@@ -7263,6 +7334,9 @@ async def lifespan(fastapi_app: FastAPI):
         if sweeper_task:
             sweeper_task.cancel()
             await asyncio.gather(sweeper_task, return_exceptions=True)
+        if qq_daily_task:
+            qq_daily_task.cancel()
+            await asyncio.gather(qq_daily_task, return_exceptions=True)
         if playback_cache_task:
             playback_cache_task.cancel()
             await asyncio.gather(playback_cache_task, return_exceptions=True)
@@ -13577,6 +13651,14 @@ async def static_cover(request: Request, subpath: str = ""):
         cand = re.sub(r"_w\d+$", "", cand)
         if cand:
             guid = resolve_real_guid(cand)
+    if guid == qqdaily.GUID:
+        is_authed, user_guid, auth_resp = await _probe_upstream_auth(request, get_upstream_client(request.app))
+        snapshot = _qq_daily_snapshot(user_guid) if is_authed else {}
+        if not snapshot:
+            return auth_resp or Response(status_code=404, headers={"Cache-Control": "private, no-store"})
+        response = await _playlist_cover_response(request, guid, [], snapshot.get("cover") or "")
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
     playlist_kind = dailyrec.online_playlist_kind(guid)
     if playlist_kind:
         upstream_client = get_upstream_client(request.app)
@@ -14880,7 +14962,7 @@ async def playlist_add_track(request: Request):
         return await forward_to_upstream(request, upstream_client)
 
     playlist_guid = resolve_real_guid(playlist_guid)
-    if pubpl.is_public_playlist_guid(playlist_guid):
+    if playlist_guid == qqdaily.GUID or pubpl.is_public_playlist_guid(playlist_guid):
         return JSONResponse(content={"code": 0, "msg": "ok", "data": None})
     if dailyrec.is_recommend_playlist_guid(playlist_guid):
         # 推荐歌单是按天重建的虚拟歌单，保持只读：吸收请求，避免伪装 id 直达官方被拒
@@ -14968,7 +15050,7 @@ async def playlist_remove_track(request: Request):
         return await forward_to_upstream(request, upstream_client)
 
     playlist_guid = resolve_real_guid(playlist_guid)
-    if pubpl.is_public_playlist_guid(playlist_guid):
+    if playlist_guid == qqdaily.GUID or pubpl.is_public_playlist_guid(playlist_guid):
         return JSONResponse(content={"code": 0, "msg": "ok", "data": None})
     if dailyrec.is_recommend_playlist_guid(playlist_guid):
         return JSONResponse(content={"code": 0, "msg": "", "data": None})
@@ -15025,7 +15107,7 @@ async def playlist_delete(request: Request):
     except Exception:
         _body = {}
     _pl_guid = str(_body.get("guid") or "").strip() if isinstance(_body, dict) else ""
-    if pubpl.is_public_playlist_guid(resolve_real_guid(_pl_guid)):
+    if resolve_real_guid(_pl_guid) == qqdaily.GUID or pubpl.is_public_playlist_guid(resolve_real_guid(_pl_guid)):
         return JSONResponse(content={"code": 0, "msg": "ok", "data": None})
     if dailyrec.online_playlist_kind(resolve_real_guid(_pl_guid)) == "liked":
         return JSONResponse(content={"code": 0, "msg": "ok", "data": None})
@@ -15099,7 +15181,8 @@ async def playlist_list(request: Request):
     kinds = _recommend_injectable_kinds(user_guid)
     nm_on = _netease_account_playlist_allowed(user_guid)
     public_on = bool(CONF.get("public_playlists_enabled"))
-    if not kinds and not nm_on and not public_on:
+    qq_daily = _qq_daily_snapshot(user_guid)
+    if not kinds and not nm_on and not public_on and not qq_daily:
         # 两个推荐开关全关（或 shared 会话无任何可注入类型）且账号歌单关闭：不注入
         data = envelope.get("data")
         if isinstance(data, dict) and isinstance(data.get("list"), list):
@@ -15133,6 +15216,8 @@ async def playlist_list(request: Request):
         recs.append(rec)
         if kind == "liked" and tracks:
             consumed_liked = bundle
+    if qq_daily:
+        recs.append(_qq_daily_card(qq_daily))
     public_cards: list[dict] = []
     if public_on:
         try:
@@ -15207,6 +15292,12 @@ def _public_playlist_show_source(user_guid: str, entry: dict) -> bool:
 async def playlist_detail(request: Request):
     raw_guid = str(request.query_params.get("guid") or "").strip()
     guid = resolve_real_guid(raw_guid)
+    if guid == qqdaily.GUID:
+        is_authed, user_guid, auth_resp = await _probe_upstream_auth(request, get_upstream_client(request.app))
+        snapshot = _qq_daily_snapshot(user_guid) if is_authed else {}
+        if not snapshot:
+            return auth_resp or JSONResponse(content={"code": -1, "msg": "playlist not found", "data": None})
+        return JSONResponse(content={"code": 0, "msg": "ok", "data": _qq_daily_card(snapshot, raw_guid)})
     public_entry = pubpl.entry_from_guid(guid) or pubpl.entry_from_guid(resolve_real_guid(guid))
     if public_entry:
         is_authed, user_guid, auth_resp = await _probe_upstream_auth(request, get_upstream_client(request.app))
@@ -15297,13 +15388,14 @@ async def playlist_batch_detail(request: Request):
             for g in guids
         ) if pid
     ]
-    if not recommend_ids and not public_ids and not nm_ids and not plt_dir_has_data():
+    qq_requested = qqdaily.GUID in guids
+    if not recommend_ids and not public_ids and not nm_ids and not qq_requested and not plt_dir_has_data():
         return await forward_to_upstream(request, get_upstream_client(request.app))
 
     upstream_client = get_upstream_client(request.app)
     rest = [
         g for g in guids
-        if not dailyrec.is_recommend_playlist_guid(g)
+        if g != qqdaily.GUID and not dailyrec.is_recommend_playlist_guid(g)
         and not pubpl.is_public_playlist_guid(resolve_real_guid(g))
         and not nmpl.is_nm_playlist_guid(resolve_real_guid(g))
     ]
@@ -15341,6 +15433,10 @@ async def playlist_batch_detail(request: Request):
                     tc = it.get("trackCount")
                     it["trackCount"] = (tc if isinstance(tc, int) else 0) + extra
     recs: list[dict] = []
+    if qq_requested and is_authed:
+        snapshot = _qq_daily_snapshot(user_guid)
+        if snapshot:
+            recs.append(_qq_daily_card(snapshot, requested_by_real[qqdaily.GUID]))
     consumed_liked = []
     for g in recommend_ids:
         kind = dailyrec.online_playlist_kind(g) or "daily"
@@ -15388,6 +15484,26 @@ async def playlist_track_list(request: Request):
         or ""
     ).strip()
     guid = resolve_real_guid(guid)
+    if guid == qqdaily.GUID:
+        is_authed, user_guid, auth_resp = await _probe_upstream_auth(request, get_upstream_client(request.app))
+        snapshot = _qq_daily_snapshot(user_guid) if is_authed else {}
+        if not snapshot:
+            return auth_resp or JSONResponse(content={"code": -1, "msg": "playlist not found", "data": None})
+        tracks = dailyrec.stamp_playlist_tracks(
+            [build_online_track(row) for row in snapshot["tracks"]], snapshot["updated_at"])
+        register_online_meta(tracks)
+        try:
+            page = max(1, int(request.query_params.get("page") or 1))
+            size = int(request.query_params.get("size") or 50)
+        except ValueError:
+            page, size = 1, 50
+        size = len(tracks) if size == -1 else (size if size > 0 else 50)
+        start = (page - 1) * size
+        rows = _stamp_online_favorite_state(tracks[start:start + size], await _online_favorite_set_for_user(user_guid))
+        return JSONResponse(content=disguise_client_json({
+            "code": 0, "msg": "ok",
+            "data": {"list": rows, "total": len(tracks), "sort": request.query_params.get("sort") or ""},
+        }, user_guid=user_guid))
     kind = dailyrec.online_playlist_kind(guid)
     public_entry = pubpl.entry_from_guid(guid) or pubpl.entry_from_guid(resolve_real_guid(guid))
     if public_entry:

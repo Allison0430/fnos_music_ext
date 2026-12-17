@@ -42,6 +42,7 @@ from lxserver_client import (
     SUPPORTED_PLATFORMS,
     UnsafeVmRequired,
     is_lxserver_unreachable,
+    extract_track_identifier,
     map_lxserver_song,
     normalize_catalog_album,
     normalize_catalog_artist,
@@ -2535,6 +2536,71 @@ def _public_source(source: str) -> str:
     if not src or src not in SUPPORTED_PLATFORMS:
         raise ValueError(f"unsupported source {source!r}")
     return src
+
+
+async def _qq_daily_source_info(playlist_id: str, mids: list[str]) -> dict:
+    """Pinned LX builds omit dirinfo.mtime. Accept it only for the same ordered QQ batch."""
+    response = await get_http(app).post(
+        "https://u.y.qq.com/cgi-bin/musicu.fcg",
+        headers={"Origin": "https://y.qq.com", "Referer": "https://y.qq.com/"},
+        json={
+            "comm": {"cv": 4747474, "ct": 24, "format": "json", "platform": "yqq.json", "uin": 0},
+            "req_1": {
+                "module": "music.srfDissInfo.aiDissInfo",
+                "method": "uniform_get_Dissinfo",
+                "param": {"disstid": int(playlist_id), "userinfo": 1, "tag": 1, "orderlist": 1,
+                          "song_begin": 0, "song_num": 30, "onlysonglist": 0, "enc_host_uin": ""},
+            },
+        },
+        timeout=6.0, follow_redirects=False,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    request = payload.get("req_1") or {}
+    if payload.get("code") != 0 or request.get("code") != 0:
+        return {}
+    data = request.get("data") or {}
+    songs = data.get("songlist") or []
+    if (str(data.get("total_song_num")) != "30"
+            or [str(song.get("mid") or "") for song in songs] != mids):
+        return {}
+    return data.get("dirinfo") or {}
+
+
+@app.get("/api/v1/qq-daily/{playlist_id}")
+async def qq_daily_tracks(playlist_id: str):
+    if not re.fullmatch(r"[0-9]{1,20}", playlist_id):
+        raise HTTPException(400, "invalid QQ playlist ID")
+    data = await LXSERVER.get_song_list_detail("tx", playlist_id)
+    info = data.get("info") or {}
+    tracks = []
+    rows = list(data["list"])
+    if str(data.get("total")) == "30" and 0 < len(rows) < 30 and not data.get("incomplete"):
+        for page in range(2, 31):
+            next_page = await LXSERVER.get_song_list_detail("tx", playlist_id, page=page)
+            next_info = next_page.get("info") or {}
+            if (next_page.get("incomplete") or not next_page["list"]
+                    or next_info.get("mtime") != info.get("mtime")):
+                break
+            rows.extend(next_page["list"])
+            if len(rows) >= 30:
+                break
+    if len(rows) == 30 and not data.get("incomplete") and str(data.get("total") or 30) == "30":
+        for row in rows:
+            identifier = extract_track_identifier(row, "tx") if isinstance(row, dict) else ""
+            if not identifier:
+                break
+            source = {**row, "source": "tx"}
+            item = map_lxserver_song(source)
+            LXSERVER.cache_song_info(item["id"], source)
+            _cache_put(item)
+            tracks.append(item)
+    if len(tracks) == 30 and not info.get("mtime"):
+        mids = [track["id"].removeprefix("lx:tx:") for track in tracks]
+        source_info = await _qq_daily_source_info(playlist_id, mids)
+        info = {**info, "mtime": source_info.get("mtime"),
+                "img": source_info.get("picurl") or info.get("img")}
+    return {"updated_at": info.get("mtime"), "cover": info.get("img") or "", "tracks": tracks}
 
 
 @app.get("/api/v1/public-playlists/capabilities")

@@ -34,11 +34,13 @@ from pathlib import Path
 try:
     from proxy.maintenance_socket import (
         PLAYLIST_DOWNLOAD_MAX_BODY, PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH,
-        SIDEBAR_ORDER_MAX_BODY, SIDEBAR_ORDER_PATH, validate_playlist_download_selection, validate_sidebar_order)
+        QQ_DAILY_PATH, SIDEBAR_ORDER_MAX_BODY, SIDEBAR_ORDER_PATH,
+        validate_playlist_download_selection, validate_qq_daily, validate_sidebar_order)
 except ImportError:
     from maintenance_socket import (
         PLAYLIST_DOWNLOAD_MAX_BODY, PLAYLIST_DOWNLOAD_PATH, PLAYLIST_DOWNLOAD_TASKS_PATH,
-        SIDEBAR_ORDER_MAX_BODY, SIDEBAR_ORDER_PATH, validate_playlist_download_selection, validate_sidebar_order)
+        QQ_DAILY_PATH, SIDEBAR_ORDER_MAX_BODY, SIDEBAR_ORDER_PATH,
+        validate_playlist_download_selection, validate_qq_daily, validate_sidebar_order)
 
 try:
     import pwd
@@ -581,10 +583,11 @@ def handle_maintenance(client: socket.socket, head_raw: bytes, method: str, targ
         llm_test_route = method == "POST" and target == LLM_TEST_PATH
         playlist_download_route = method in ("GET", "POST") and target == PLAYLIST_DOWNLOAD_PATH
         playlist_tasks_route = method == "GET" and target == PLAYLIST_DOWNLOAD_TASKS_PATH
+        qq_daily_route = method == "POST" and target == QQ_DAILY_PATH
         sidebar_order_route = method == "POST" and target == SIDEBAR_ORDER_PATH
         if not (cleanup_route or playback_clear_route or organize_route or users_route or user_storage_route
                 or scan_admin_test_route or scan_user_route or playlist_download_route or playlist_tasks_route
-                or sidebar_order_route or llm_test_route):
+                or sidebar_order_route or llm_test_route or qq_daily_route):
             client.sendall(_json_response(404, {"ok": False, "error": "未知维护接口"}))
             return
         if "transfer-encoding" in headers:
@@ -635,6 +638,8 @@ def handle_maintenance(client: socket.socket, head_raw: bytes, method: str, targ
                                   ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             elif playlist_download_route:
                 body = json.dumps(validate_playlist_download_selection(req), separators=(",", ":")).encode()
+            elif qq_daily_route:
+                body = json.dumps(validate_qq_daily(req), separators=(",", ":")).encode()
             elif sidebar_order_route:
                 body = json.dumps(validate_sidebar_order(req), ensure_ascii=False, separators=(",", ":")).encode()
             else:

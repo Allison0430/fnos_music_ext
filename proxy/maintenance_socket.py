@@ -34,6 +34,7 @@ SCAN_USER_PATH = "/api/maintenance/scan-user"
 PLAYLIST_DOWNLOAD_PATH = "/api/maintenance/playlist-downloads"
 PLAYLIST_DOWNLOAD_TASKS_PATH = "/api/maintenance/playlist-download-tasks"
 PLAYLIST_DOWNLOAD_MAX_BODY = 64 * 1024
+QQ_DAILY_PATH = "/api/maintenance/qq-daily"
 SIDEBAR_ORDER_PATH = "/api/maintenance/sidebar-order"
 SIDEBAR_ORDER_MAX_BODY = 1024 * 1024
 LLM_TEST_PATH = "/api/maintenance/llm-test"
@@ -70,7 +71,7 @@ def _route(method: str, path: str) -> bool:
             or (method == "POST" and path == SCAN_ADMIN_TEST_PATH)
             or (method == "POST" and path == SCAN_USER_PATH)
             or (method in ("GET", "POST") and path == PLAYLIST_DOWNLOAD_PATH)
-            or (method == "POST" and path == SIDEBAR_ORDER_PATH)
+            or (method == "POST" and path in (SIDEBAR_ORDER_PATH, QQ_DAILY_PATH))
             or (method == "GET" and path == PLAYLIST_DOWNLOAD_TASKS_PATH)
             or (method == "POST" and path == LLM_TEST_PATH)
             or (method == "GET" and re.fullmatch(CLEANUP_PATH + r"/[0-9a-fA-F]{32}", path) is not None)
@@ -86,6 +87,8 @@ def _validate_body(method: str, path: str, body):
         return {}
     if path == PLAYLIST_DOWNLOAD_PATH:
         return validate_playlist_download_selection(body)
+    if path == QQ_DAILY_PATH:
+        return validate_qq_daily(body)
     if path == SIDEBAR_ORDER_PATH:
         return validate_sidebar_order(body)
     if path == CLEANUP_PATH:
@@ -144,6 +147,15 @@ def _validate_body(method: str, path: str, body):
             raise ValueError("Invalid organize user")
         result["user_guid"] = user_guid
     return result
+
+
+def validate_qq_daily(body) -> dict:
+    if (not isinstance(body, dict) or set(body) != {"scope", "refresh"}
+            or not isinstance(body["scope"], str)
+            or not re.fullmatch(r"(?:all|user:[a-zA-Z0-9_-]{1,128})", body["scope"])
+            or body["scope"] == "user:shared" or type(body["refresh"]) is not bool):
+        raise ValueError("QQ 日推参数无效")
+    return body
 
 
 def validate_sidebar_order(body) -> dict:

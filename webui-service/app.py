@@ -61,6 +61,7 @@ from proxy.fnlog import (  # noqa: E402
 )
 from proxy import llm_usage  # noqa: E402  # 每日大模型 token 账本（纯 stdlib）
 from proxy import publicplaylists as pubpl
+from proxy import qqdaily
 from proxy import playback_cache_policy as pbc_policy
 from config_jobs import ConfigJobStore
 
@@ -243,6 +244,8 @@ SCHEMA: dict[str, dict] = {
     "FNMUSIC_RECOMMEND_HOT": {"kind": "bool", "default": "true", "group": "recommend", "reload": "hot", "label": "热门榜单推荐"},
     "FNMUSIC_RECOMMEND_DAILY": {"kind": "bool", "default": "true", "group": "recommend", "reload": "hot", "label": "每日推荐"},
     "FNMUSIC_PUBLIC_PLAYLISTS_ENABLED": {"kind": "bool", "default": "false", "group": "recommend", "reload": "hot", "label": "公共歌单"},
+    "FNMUSIC_QQ_DAILY_ENABLED": {"kind": "bool", "default": "false", "group": "recommend", "reload": "hot", "label": "QQ 每日30首"},
+    qqdaily.CONFIG_KEY: {"kind": "str", "default": "{}", "group": "recommend", "reload": "hot", "label": "QQ 每日30首按账号配置"},
     "FNMUSIC_PUBLIC_PLAYLISTS_SYNC_ALL": {"kind": "bool", "default": "false", "group": "recommend", "reload": "hot", "label": "同步全部用户"},
     "FNMUSIC_PUBLIC_PLAYLISTS_SELECTION": {"kind": "str", "default": "[]", "group": "recommend", "reload": "hot", "label": "公共歌单选择"},
     "FNMUSIC_PUBLIC_PLAYLISTS_BY_USER": {"kind": "str", "default": "", "group": "recommend", "reload": "hot", "label": "各用户公共歌单"},
@@ -320,6 +323,14 @@ def write_env(updates: dict[str, str]) -> list[str]:
     timeout = _save_remaining(1.0) if _config_save_deadline.get() is not None else None
     with env_file_lock(ENV_PATH, timeout=timeout):
         updates = dict(updates)
+        if qqdaily.CONFIG_KEY in updates:
+            mapping = qqdaily.parse_configs(read_env().get(qqdaily.CONFIG_KEY, ""))
+            for scope, record in qqdaily.parse_configs(updates[qqdaily.CONFIG_KEY], patch=True).items():
+                if record is None:
+                    mapping.pop(scope, None)
+                else:
+                    mapping[scope] = record
+            updates[qqdaily.CONFIG_KEY] = json.dumps(mapping, ensure_ascii=False, separators=(",", ":"))
         if "FNMUSIC_PUBLIC_PLAYLISTS_BY_USER" in updates:
             current = read_env()
             if not str(current.get("FNMUSIC_PUBLIC_PLAYLISTS_BY_USER") or "").strip():
@@ -1155,6 +1166,8 @@ def _normalize_lx_source_order(raw) -> str:
 
 
 def _normalize_value(key: str, raw) -> str:
+    if key == qqdaily.CONFIG_KEY:
+        return json.dumps(qqdaily.parse_configs(raw, patch=True), ensure_ascii=False, separators=(",", ":"))
     if key == "FNMUSIC_ONLINE_TRACK_LABEL":
         if not isinstance(raw, str) or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", raw):
             raise ValueError("在线歌曲标记须为单行文字或符号")
@@ -3045,6 +3058,22 @@ async def api_maintenance_music_users():
     if result is not None:
         return result
     raise HTTPException(status_code=501, detail="直连模式不支持读取飞牛音乐用户，请在飞牛桌面内打开管理台")
+
+
+@app.post(qqdaily.MAINTENANCE_PATH)
+async def api_qq_daily(request: Request):
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if (not isinstance(body, dict) or set(body) != {"scope", "refresh"}
+            or not isinstance(body["scope"], str) or not qqdaily.valid_scope(body["scope"])
+            or type(body["refresh"]) is not bool):
+        raise HTTPException(status_code=400, detail="QQ 日推参数无效")
+    result = await _try_maintenance_socket("POST", qqdaily.MAINTENANCE_PATH, body, timeout=20.0)
+    if result is not None:
+        return result
+    raise HTTPException(status_code=501, detail="请在飞牛桌面内打开管理台")
 
 
 @app.post("/api/maintenance/sidebar-order")

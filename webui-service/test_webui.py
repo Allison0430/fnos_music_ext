@@ -48,6 +48,16 @@ CUSTOM_KEY='keepme'
 """
 
 
+def test_qq_daily_attempts_save_only_updates_selected_account(env_file):
+    key = webui.qqdaily.CONFIG_KEY
+    original = {"link": "https://y.qq.com/n/ryqq/playlist/123", "attempts": 5}
+    env_file.write_text(BASE_ENV + f"{key}='{json.dumps({'all': original, 'user:alice': original})}'\n",
+                        encoding="utf-8")
+    updated = {**original, "attempts": 3}
+    webui.write_env(webui.validate_updates({key: json.dumps({"user:alice": updated})}))
+    assert json.loads(webui.read_env()[key]) == {"all": original, "user:alice": updated}
+
+
 def test_public_user_save_waits_for_migration(env_file):
     with pytest.raises(ValueError, match="迁移"):
         webui.write_env({"FNMUSIC_PUBLIC_PLAYLISTS_BY_USER": '{"a":[]}'})

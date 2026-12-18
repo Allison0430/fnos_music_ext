@@ -451,12 +451,13 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
-          base=$(cut -d- -f1 VERSION)
-          version="$base-$((1 + GITHUB_RUN_NUMBER))"
+          declared=$(cat VERSION)
+          base=${declared%-*}
+          version=$(printf '%s\n' "$declared" "$base-$((1 + GITHUB_RUN_NUMBER))" | sort -V | tail -1)
           if [[ -n "$RELEASE_VERSION" ]]; then
             test "$GITHUB_REF" = refs/heads/main
             [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
-            test "$RELEASE_VERSION" = "$(cat VERSION)"
+            test "$RELEASE_VERSION" = "$declared"
             version="$RELEASE_VERSION"
           fi
           echo "$version" > VERSION
@@ -484,10 +485,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: fnmusic-github-release-${{ github.repository }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: release-fpk
@@ -499,30 +504,17 @@ jobs:
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           fi
           version=$(cat version)
-          current=$(jq -r '.apps["fnmusic-ext"].releases | keys[0]' fnpack.json)
+          current=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+            .[] | select(.draft == false and .prerelease == false) | .tag_name
+            | select(test("^fnmusic-ext-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]+$"))
+            | ltrimstr("fnmusic-ext-")' | sort -V | tail -1)
           if [[ "$current" == "$version" ]]; then
-            echo "Version is already indexed: $version"
+            echo "Version is already published on GitHub: $version"
             exit 0
           fi
-          if [[ $(printf '%s\n' "$current" "$version" | sort -V | tail -1) != "$version" ]]; then
-            echo "A newer version is already indexed: $current"
+          if [[ -n "$current" && $(printf '%s\n' "$current" "$version" | sort -V | tail -1) != "$version" ]]; then
+            echo "A newer version is already published on GitHub: $current"
             exit 0
           fi
           tag="fnmusic-ext-$version"
           gh release create "$tag" "fnmusic-ext-$version.fpk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "fnmusic-ext $version" --generate-notes
-          file="fnmusic-ext-$version.fpk"
-          sha=$(sha256sum "$file" | cut -d' ' -f1)
-          size=$(wc -c < "$file" | tr -d ' ')
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file"
-          jq --arg v "$version" --arg url "$url" --arg sha "$sha" --argjson size "$size" '
-            .apps["fnmusic-ext"].releases = {
-              ($v): {os_min_version: "1.2.0", packages: {
-                all: {download_url: $url, sha256: $sha, size: $size}
-              }}
-            }' fnpack.json > fnpack.tmp
-          mv fnpack.tmp fnpack.json
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add fnpack.json
-          git commit -m "Update FnDepot to $version [skip ci]"
-          git push origin HEAD:main

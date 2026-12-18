@@ -340,6 +340,8 @@ native 模式会探测 Node.js、ffmpeg / ffprobe 等依赖；洛雪 v2.2.1 要�
 
 ### 更新、停止与还原
 
+定制版通过 [GitHub Releases](https://github.com/Asnnn-dev/fnos_music_ext/releases) 发布 FPK。已启用 GitHub 发布监听器的 NAS 会在收到签名通知后直接检查 GitHub Releases。新版本的发布流程不再更新 FnDepot 索引。
+
 | 操作 | FPK 安装 | 源码安装 |
 | :--- | :--- | :--- |
 | **更新** | 在应用中心安装新版本 FPK，走应用升级流程 | 备份后更新代码并重新运行 `./install.sh`；固定 tag 或历史版本迁移请先看指南 |

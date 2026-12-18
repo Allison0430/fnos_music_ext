@@ -13039,17 +13039,17 @@ async def track_lyrics(request: Request, subpath: str = ""):
 
 async def _fill_playback_track_tags(request: Request, guid: str, data: dict) -> None:
     """Fill display tags without changing the selected audio representation."""
-    if not any(_playlist_history_missing(data.get(key)) for key in ("title", "artist")):
+    if not any(dailyrec.history_metadata_missing(data.get(key), guid) for key in ("title", "artist")):
         return
 
     def fill(snapshot: dict | None) -> None:
         title, artist, album = _tag_fields(snapshot)
         for key, value in (("title", title), ("artist", artist), ("album", album)):
-            if _playlist_history_missing(data.get(key)) and not _playlist_history_missing(value):
+            if dailyrec.history_metadata_missing(data.get(key), guid) and not dailyrec.history_metadata_missing(value, guid):
                 data[key] = value
 
     fill(_online_meta_for_request(request, guid))
-    if not any(_playlist_history_missing(data.get(key)) for key in ("title", "artist")):
+    if not any(dailyrec.history_metadata_missing(data.get(key), guid) for key in ("title", "artist")):
         return
 
     # Restored player queues can ask for metadata before the history list warms the LRU.
@@ -18141,14 +18141,6 @@ async def search_album(request: Request, subpath: str = ""):
     return JSONResponse(content=disguise_client_json(envelope), headers=headers)
 
 
-# Recover missing history metadata from exact track IDs in the same user's playlists.
-def _playlist_history_missing(value: Any) -> bool:
-    return str(value or "").strip().casefold() in {
-        "", "未知曲目", "未知歌曲", "未知音乐", "未知歌手", "未知艺术家", "未知专辑", "unknown",
-        "unknown track", "unknown artist",
-    }
-
-
 def _playlist_history_metadata(user_guid: str, wanted: set[str]) -> dict[str, dict]:
     candidates = {}
     if not wanted:
@@ -18175,7 +18167,7 @@ def _playlist_history_metadata(user_guid: str, wanted: set[str]) -> dict[str, di
                 if field == "duration_s":
                     valid = type(value) in (int, float) and 0 < value < math.inf
                 else:
-                    valid = not _playlist_history_missing(value)
+                    valid = not dailyrec.history_metadata_missing(value, guid)
                 if valid:
                     choices.setdefault(field, set()).add(value)
     return {
@@ -18184,21 +18176,71 @@ def _playlist_history_metadata(user_guid: str, wanted: set[str]) -> dict[str, di
     }
 
 
-def _fill_playlist_history_metadata(snapshot: dict, fields: dict) -> bool:
+def _fill_playlist_history_metadata(snapshot: dict, fields: dict, guid: str) -> bool:
     missing = ("title", "artist")
-    if not any(_playlist_history_missing(snapshot.get(key)) for key in missing):
+    if not any(dailyrec.history_metadata_missing(snapshot.get(key), guid) for key in missing):
         return False
     repaired = False
     for key in missing:
-        if key in fields and _playlist_history_missing(snapshot.get(key)):
+        if key in fields and dailyrec.history_metadata_missing(snapshot.get(key), guid):
             snapshot[key] = fields[key]
             repaired = True
     if repaired:
-        if "album" in fields and _playlist_history_missing(snapshot.get("album")):
+        if "album" in fields and dailyrec.history_metadata_missing(snapshot.get("album"), guid):
             snapshot["album"] = fields["album"]
         if "duration_s" in fields and not snapshot.get("duration_s"):
             snapshot["duration_s"] = fields["duration_s"]
     return repaired
+
+
+def _cached_history_tags(guid: str) -> dict[str, str]:
+    """Recover display fields from exact-ID audio and lyric caches, never from basenames."""
+    tags = {}
+    path = find_cache_file(guid, playback=True)
+    if path:
+        try:
+            from mutagen import File as MutagenFile
+
+            audio = MutagenFile(path, easy=True)
+            if audio and audio.tags:
+                for key in ("title", "artist", "album"):
+                    value = _person_name(audio.tags.get(key))
+                    if not dailyrec.history_metadata_missing(value, guid):
+                        tags[key] = value
+        except Exception as exc:
+            logger.debug("history audio tags unavailable: %s", type(exc).__name__)
+    if "title" in tags and "artist" in tags:
+        return tags
+
+    # The GUID-keyed lyric cache is independent of filename and catalog matching.
+    lyric = Path(CONF["cache_dir"]) / f"{cache_safe_guid(guid)}.lrc"
+    try:
+        with lyric.open(encoding="utf-8-sig") as file:
+            lines = file.read(4096).splitlines()[:16]
+    except (OSError, UnicodeError):
+        return tags
+
+    lyric_tags = {}
+    for line in lines:
+        match = re.fullmatch(r"\[(ti|ar|al):([^\]\r\n]+)\]", line.strip(), flags=re.IGNORECASE)
+        if match:
+            key = {"ti": "title", "ar": "artist", "al": "album"}[match[1].lower()]
+            lyric_tags[key] = match[2].strip()
+    if guid.startswith("online:lx:tx:") and not lyric_tags:
+        # QQ also sends a zero-time “title-artist” header, followed by writer credits.
+        # Require both credits before interpreting that line as metadata.
+        timed = [m[1].strip() for line in lines
+                 if (m := re.fullmatch(r"\[\d{2}:\d{2}\.\d{2,3}\](.*)", line.strip()))]
+        header = next((line.strip() for line in lines if line.startswith("[00:00.000]")), "")
+        pair = re.fullmatch(r"\[00:00\.000\]([^-]{1,120})-([^-]{1,80})", header)
+        if pair and any(re.match(r"^(?:词|作词)\s*[:：]", line) for line in timed) and any(
+            re.match(r"^(?:曲|作曲)\s*[:：]", line) for line in timed
+        ):
+            lyric_tags = {"title": pair[1].strip(), "artist": pair[2].strip()}
+    for key, value in lyric_tags.items():
+        if not dailyrec.history_metadata_missing(value, guid):
+            tags.setdefault(key, value)
+    return tags
 
 
 @app.post("/music/api/v1/event/report")
@@ -18292,23 +18334,24 @@ async def event_report(request: Request):
                         snapshot["album"] = album
                     if duration_s:
                         snapshot["duration_s"] = duration_s
-                    if any(_playlist_history_missing(snapshot.get(key)) for key in ("title", "artist")):
+                    recovered = {}
+                    if any(dailyrec.history_metadata_missing(snapshot.get(key), guid) for key in ("title", "artist")):
                         if playlist_metadata is None:
                             playlist_metadata = _playlist_history_metadata(
                                 user_guid, {track_id for track_id, _ in online_plays},
                             )
-                        _fill_playlist_history_metadata(snapshot, playlist_metadata.get(guid, {}))
-                    filename_metadata = {}
-                    if any(_playlist_history_missing(snapshot.get(key)) for key in ("title", "artist")):
-                        cached = find_cache_file(guid)
-                        if cached:
-                            base = os.path.splitext(os.path.basename(cached))[0]
-                            if " - " in base:
-                                file_artist, file_title = base.split(" - ", 1)
-                                filename_metadata = {"title": file_title, "artist": file_artist}
-                            else:
-                                filename_metadata = {"title": base}
-                    dailyrec.record_online_play(user_guid, guid, snapshot, filename_metadata=filename_metadata)
+                        _fill_playlist_history_metadata(snapshot, playlist_metadata.get(guid, {}), guid)
+                        known = _online_meta_for_request(request, guid)
+                        known_title, known_artist, known_album = _tag_fields(known)
+                        recovered = {key: value for key, value in (
+                            ("title", known_title), ("artist", known_artist), ("album", known_album)
+                        ) if not dailyrec.history_metadata_missing(value, guid)}
+                        if any(dailyrec.history_metadata_missing(snapshot.get(key), guid) and key not in recovered
+                               for key in ("title", "artist")):
+                            fields = await asyncio.to_thread(_cached_history_tags, guid)
+                            for key, value in fields.items():
+                                recovered.setdefault(key, value)
+                    dailyrec.record_online_play(user_guid, guid, snapshot, recovered_metadata=recovered)
         elif auth_resp is not None and not other_events:
             return auth_resp
 
@@ -18367,13 +18410,18 @@ async def play_history_list(request: Request):
             snapshot = item.get("track")
             snapshot = snapshot if isinstance(snapshot, dict) else {}
             if (isinstance(guid, str) and is_online_guid(guid)
-                    and any(_playlist_history_missing(snapshot.get(key)) for key in ("title", "artist"))):
+                    and any(dailyrec.history_metadata_missing(snapshot.get(key), guid) for key in ("title", "artist"))):
                 missing.append((guid, item, snapshot))
         if missing:
             metadata = _playlist_history_metadata(user_guid, {guid for guid, _, _ in missing})
             changed = False
             for guid, item, snapshot in missing:
-                if _fill_playlist_history_metadata(snapshot, metadata.get(guid, {})):
+                repaired = _fill_playlist_history_metadata(snapshot, metadata.get(guid, {}), guid)
+                for key in ("title", "artist"):
+                    if dailyrec.is_history_cache_identifier(snapshot.get(key), guid):
+                        snapshot[key] = ""
+                        repaired = True
+                if repaired:
                     item["track"] = snapshot
                     changed = True
             if changed:
@@ -18411,6 +18459,10 @@ async def play_history_list(request: Request):
                     "artist": s_artist,
                     "album": s_album,
                 }
+        if info:
+            for key in ("title", "artist"):
+                if dailyrec.is_history_cache_identifier(info.get(key), guid):
+                    info[key] = ""
         obj = build_favorite_track_obj(guid, info, created_at=int(it.get("playedAt") or time.time()), template=template)
         obj["isFavorite"] = guid in fav_set
         online_tracks.append(obj)

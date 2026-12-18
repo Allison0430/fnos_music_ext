@@ -313,7 +313,7 @@ def test_event_report_replay_preserves_metadata_and_fills_missing_fields(monkeyp
         "title": "还在流浪", "artist": "周杰伦", "duration_s": 266, "ext": "flac",
     })
     dailyrec.record_online_play(account, incomplete, {"title": "", "artist": "原歌手"})
-    monkeypatch.setattr("proxy.app.find_cache_file", lambda _: "/cache/缓存歌手 - 03. 文件名.flac")
+    monkeypatch.setattr("proxy.app.find_cache_file", lambda *args, **kwargs: "/cache/缓存歌手 - 03. 文件名.flac")
     app.state.upstream_client = httpx.AsyncClient(
         transport=httpx.MockTransport(_auth_user()), base_url="http://unix",
     )
@@ -2007,3 +2007,80 @@ def test_playlist_size_env_configurable(monkeypatch):
         monkeypatch.delenv("FNMUSIC_RECOMMEND_SIZE")
         importlib.reload(rec_mod)
     assert rec_mod.PLAYLIST_SIZE == 20
+
+
+def test_replay_recovers_exact_cache_tags_without_using_internal_filenames(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import mutagen
+
+    account = "user-rec-1"
+    tagged = "online:lx:tx:000nPSbw4VBGM7"
+    lyric = "online:lx:tx:002cVb2z4RU1xP"
+    unknown = "online:lx:tx:unknown123"
+    tag_stem = "online_lx_tx_000nPSbw4VBGM7"
+    dailyrec.record_online_play(account, lyric, {"title": "", "artist": ""})
+    dailyrec.record_online_play(account, tagged, {"title": "原歌名", "artist": "励志豪"})
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "online_lx_tx_002cVb2z4RU1xP.lrc").write_text(
+        "[00:00.000]默(粤语R&B 版)-励志豪\n[00:06.444]词: 尹约\n[00:09.666]曲: 钱雷\n",
+        encoding="utf-8",
+    )
+    (cache / "online_lx_tx_unknown123.lrc").write_text(
+        "[00:00.000]A-B\n[00:10.000]A-B\n", encoding="utf-8",
+    )
+
+    def audio_file(path, easy):
+        assert easy
+        return SimpleNamespace(tags={"title": ["相爱到底"], "artist": ["励志豪"]}) if tag_stem in path else None
+
+    monkeypatch.setattr(mutagen, "File", audio_file)
+    monkeypatch.setattr("proxy.app.find_cache_file", lambda guid, **kw: str(
+        cache / f"{guid.replace(':', '_')}.flac"))
+    monkeypatch.setattr("proxy.app._online_meta_for_request", lambda *a: None)
+    monkeypatch.setattr("proxy.app._lookup_playlist_cache_track", lambda *a: None)
+    app.state.upstream_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(_auth_user()), base_url="http://unix",
+    )
+    with TestClient(app) as client:
+        response = client.post("/music/api/v1/event/report", json={"events": [
+            {"eventType": "track_play", "payload": {"trackGUID": tagged, "title": f"{tag_stem}.flac"}},
+            {"eventType": "track_play", "payload": {"trackGUID": lyric}},
+            {"eventType": "track_play", "payload": {"trackGUID": unknown, "title": unknown}},
+        ]})
+        assert response.json()["code"] == 0
+    tracks = {row["guid"]: row["track"] for row in dailyrec.load_online_play_history(account)}
+    assert set(tracks) == {tagged, lyric, unknown}
+    assert (tracks[tagged]["title"], tracks[tagged]["artist"]) == ("原歌名", "励志豪")
+    assert (tracks[lyric]["title"], tracks[lyric]["artist"]) == ("默(粤语R&B 版)", "励志豪")
+    assert tracks[unknown]["title"] == ""
+
+    # A previously polluted snapshot can be recovered from the FLAC's embedded tags.
+    rows = dailyrec.load_online_play_history(account)
+    next(row for row in rows if row["guid"] == tagged)["track"]["title"] = tag_stem
+    dailyrec.save_online_play_history(account, rows)
+    with TestClient(app) as client:
+        client.post("/music/api/v1/event/report", json={"events": [
+            {"eventType": "track_play", "payload": {"trackGUID": tagged}},
+        ]})
+    tracks = {row["guid"]: row["track"] for row in dailyrec.load_online_play_history(account)}
+    assert (tracks[tagged]["title"], tracks[tagged]["artist"]) == ("相爱到底", "励志豪")
+    assert len(tracks) == 3
+
+
+def test_recent_list_hides_legacy_cache_identifier_without_reordering(monkeypatch):
+    guid = "online:lx:tx:000nPSbw4VBGM7"
+    row = {"guid": guid, "playedAt": 1760000000,
+           "track": {"guid": guid, "title": "online_lx_tx_000nPSbw4VBGM7", "artist": "励志豪"}}
+    account = "user-rec-1"
+    dailyrec.save_online_play_history(account, [row])
+    app.state.upstream_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(_auth_user()), base_url="http://unix",
+    )
+    with TestClient(app) as client:
+        result = client.get("/music/api/v1/play-history/list").json()["data"]["list"]
+    display = next(item for item in result if item["guid"] == fake_official_guid(guid))
+    assert display["title"] == ""
+    assert display["artists"][0]["name"] == "励志豪"
+    before = dailyrec.load_online_play_history(account)
+    assert before == [{**row, "track": {**row["track"], "title": ""}}]

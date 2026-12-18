@@ -306,6 +306,36 @@ def test_event_report_records_online_play(tmp_path, monkeypatch):
         assert items[-1]["guid"] == "online:migu:1"
 
 
+def test_event_report_replay_preserves_metadata_and_fills_missing_fields(monkeypatch):
+    account = "user-rec-1"
+    known, incomplete = "online:migu:998", "online:migu:999"
+    dailyrec.record_online_play(account, known, {
+        "title": "还在流浪", "artist": "周杰伦", "duration_s": 266, "ext": "flac",
+    })
+    dailyrec.record_online_play(account, incomplete, {"title": "", "artist": "原歌手"})
+    monkeypatch.setattr("proxy.app.find_cache_file", lambda _: "/cache/缓存歌手 - 03. 文件名.flac")
+    app.state.upstream_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(_auth_user()), base_url="http://unix",
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/music/api/v1/event/report", json={"events": [
+            {"eventType": "track_play", "payload": {"trackGUID": known, "artist": "未知艺术家"}},
+            {"eventType": "track_play", "payload": {"trackGUID": incomplete, "title": "补齐歌名"}},
+        ]})
+        assert response.json()["code"] == 0
+
+    history = dailyrec.load_online_play_history(account)
+    assert [entry["guid"] for entry in history] == [known, incomplete]
+    tracks = {entry["guid"]: entry["track"] for entry in history}
+    assert tracks[known]["title"] == "还在流浪"
+    assert tracks[known]["artist"] == "周杰伦"
+    assert tracks[known]["duration_s"] == 266
+    assert tracks[known]["ext"] == "flac"
+    assert tracks[incomplete]["title"] == "补齐歌名"
+    assert tracks[incomplete]["artist"] == "原歌手"
+
+
 def test_play_history_merges_online(tmp_path, monkeypatch):
     monkeypatch.setenv("FNMUSIC_PLAY_HISTORY_DIR", str(tmp_path / "ph"))
     dailyrec.record_online_play("user-rec-1", "online:migu:99", {"title": "在线歌", "artist": "歌手"})

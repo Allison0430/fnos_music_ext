@@ -429,13 +429,35 @@ def save_online_play_history(user_guid: str, items: list[dict]) -> bool:
     return _atomic_write_json(path, {"items": items[-500:]})
 
 
-def record_online_play(user_guid: str, guid: str, track: dict | None = None) -> None:
+def record_online_play(
+    user_guid: str, guid: str, track: dict | None = None, *,
+    filename_metadata: dict[str, str] | None = None,
+) -> None:
     if not guid:
         return
     now = int(time.time())
     items = load_online_play_history(user_guid)
+    previous = next((it.get("track") for it in reversed(items) if it.get("guid") == guid), None)
     items = [it for it in items if it.get("guid") != guid]
     snapshot = dict(track or {})
+    missing_names = {
+        "", "未知曲目", "未知歌曲", "未知歌手", "未知艺术家", "unknown",
+        "unknown track", "unknown artist",
+    }
+    if isinstance(previous, dict):
+        # Replay reports may omit metadata even when the original snapshot has it.
+        merged = dict(previous)
+        for key, value in snapshot.items():
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+            if key in ("title", "artist") and str(value).strip().casefold() in missing_names:
+                continue
+            merged[key] = value
+        snapshot = merged
+    # A cache filename is less reliable than previously saved song metadata.
+    for key, value in (filename_metadata or {}).items():
+        if value.strip() and str(snapshot.get(key) or "").strip().casefold() in missing_names:
+            snapshot[key] = value
     snapshot.setdefault("guid", guid)
     items.append({"guid": guid, "playedAt": now, "track": snapshot})
     save_online_play_history(user_guid, items)

@@ -18258,15 +18258,6 @@ async def event_report(request: Request):
                                 title = title or s_title
                                 artist = artist or s_artist
                                 album = album or s_album
-                    cached = find_cache_file(guid)
-                    if cached and (not title or not artist):
-                        base = os.path.splitext(os.path.basename(cached))[0]
-                        if " - " in base:
-                            file_artist, file_title = base.split(" - ", 1)
-                            artist = artist or file_artist
-                            title = title or file_title
-                        else:
-                            title = title or base
                     snapshot = {
                         "guid": guid,
                         "title": title,
@@ -18283,7 +18274,17 @@ async def event_report(request: Request):
                                 user_guid, {track_id for track_id, _ in online_plays},
                             )
                         _fill_playlist_history_metadata(snapshot, playlist_metadata.get(guid, {}))
-                    dailyrec.record_online_play(user_guid, guid, snapshot)
+                    filename_metadata = {}
+                    if any(_playlist_history_missing(snapshot.get(key)) for key in ("title", "artist")):
+                        cached = find_cache_file(guid)
+                        if cached:
+                            base = os.path.splitext(os.path.basename(cached))[0]
+                            if " - " in base:
+                                file_artist, file_title = base.split(" - ", 1)
+                                filename_metadata = {"title": file_title, "artist": file_artist}
+                            else:
+                                filename_metadata = {"title": base}
+                    dailyrec.record_online_play(user_guid, guid, snapshot, filename_metadata=filename_metadata)
         elif auth_resp is not None and not other_events:
             return auth_resp
 

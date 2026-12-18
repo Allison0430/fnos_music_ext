@@ -64,6 +64,39 @@ def test_schedule_persists_limit_preserves_snapshot_and_allows_manual_retry(tmp_
 
     asyncio.run(run())
 
+    entries = [json.loads(line) for line in
+               (tmp_path / "config" / "qq-daily" / "attempts.jsonl").read_text().splitlines()]
+    assert [(entry["started_at"], entry["attempt"], entry["trigger"],
+             entry["automatic_attempt"], entry["result"], entry["reason"]) for entry in entries] == [
+        ("2026-12-17T00:00:00+08:00", 1, "automatic", 1, "success", "ready"),
+        ("2026-12-18T00:00:00+08:00", 1, "automatic", 1, "failure", "source_date"),
+        ("2026-12-18T00:10:00+08:00", 2, "automatic", 2, "failure", "incomplete"),
+        ("2026-12-18T00:20:00+08:00", 3, "manual", None, "success", "ready"),
+    ]
+
+
+def test_attempt_log_continues_from_legacy_counter_and_omits_exception_details(tmp_path):
+    now = datetime(2026, 12, 18, 1, tzinfo=qqdaily.SHANGHAI).timestamp()
+    config = {"link": "https://y.qq.com/n/ryqq/playlist/123", "attempts": 5}
+    fetch = AsyncMock(side_effect=RuntimeError("private URL"))
+    service = qqdaily.DailyPlaylist(tmp_path, fetch, lambda: now)
+    legacy = tmp_path / "qq-daily"
+    legacy.mkdir()
+    path = legacy / service._path("all", config).name
+    path.write_text(json.dumps({"run": {"day": qqdaily.china_day(now), "attempts": 2}}))
+
+    service = qqdaily.DailyPlaylist(tmp_path, fetch, lambda: now)
+    assert not legacy.exists()
+    assert asyncio.run(service.refresh("all", config))["attempts"] == 3
+    assert json.loads((service.root / "attempts.jsonl").read_text()) == {
+        "started_at": "2026-12-18T01:00:00+08:00",
+        "attempt": 3,
+        "trigger": "automatic",
+        "automatic_attempt": 3,
+        "result": "failure",
+        "reason": "network",
+    }
+
 
 @pytest.mark.parametrize("sync_all", [False, True])
 def test_virtual_playlist_global_scope_keeps_qq_track_order(tmp_path, monkeypatch, sync_all):

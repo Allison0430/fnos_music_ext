@@ -801,7 +801,7 @@ def test_upgrade_init_backup_ignores_caller_cwd_env_bak(sb, tmp_path):
     repo = sb.make_repo(env_text=original_env)
     (repo / ".env.bak.20260101000000").write_text("X=0\n", encoding="utf-8")
     sb.add_data(repo)
-    state_dirs = ('playlist_tracks', 'recommend_cache', 'nm_playlists_cache',
+    state_dirs = ('playlist_tracks', 'recommend_cache', 'qq-daily', 'nm_playlists_cache',
                   'public_playlists_cache', 'cache', 'musicbox-data', 'musicdl_outputs')
     state_files = ('llm_usage.json', 'album_registry.json', 'bind_registry.json')
     for name in state_dirs:
@@ -809,6 +809,9 @@ def test_upgrade_init_backup_ignores_caller_cwd_env_bak(sb, tmp_path):
         (repo / name / 'state.txt').write_text(name, encoding='utf-8')
     for name in state_files:
         (repo / name).write_text(name, encoding='utf-8')
+    daily = repo / "config" / "qq-daily"
+    daily.mkdir(parents=True)
+    (daily / "attempts.jsonl").write_text('{"attempt":1,"result":"success"}\n', encoding="utf-8")
     sb.add_systemctl()
     decoy = tmp_path / "decoy-cwd"
     decoy.mkdir()
@@ -836,9 +839,11 @@ def test_upgrade_init_backup_ignores_caller_cwd_env_bak(sb, tmp_path):
         assert f'{name}/state.txt' in listing.splitlines()
     for name in state_files:
         assert name in listing.splitlines()
+    assert "config/qq-daily/attempts.jsonl" in listing.splitlines()
     # 模拟应用中心替换 target 后再恢复，验证备份清单中的数据能真正读回。
     for name in (*state_dirs, "sources-data", "play_history"):
         shutil.rmtree(repo / name)
+    shutil.rmtree(daily)
     for name in (*state_files, ".env", ".env.bak.20260101000000"):
         (repo / name).unlink()
     restored = sb.run("upgrade_callback")
@@ -850,6 +855,7 @@ def test_upgrade_init_backup_ignores_caller_cwd_env_bak(sb, tmp_path):
         assert (repo / name / "state.txt").read_text(encoding="utf-8") == name
     for name in state_files:
         assert (repo / name).read_text(encoding="utf-8") == name
+    assert (daily / "attempts.jsonl").read_text(encoding="utf-8") == '{"attempt":1,"result":"success"}\n'
     assert not backup.exists()
 
 

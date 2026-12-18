@@ -207,7 +207,7 @@ fnmusic_data_items() {
     [ -n "${FNMUSIC_REPO_DIR}" ] || return 0
     for p in ".env" ".env.bak*" "config" "sources-data" "musicbox-data" "musicdl_outputs" \
              "online_favorites" "online_favorites.json" "play_history" "playlist_tracks" \
-             "recommend_cache" "nm_playlists_cache" "public_playlists_cache" "cache" \
+             "recommend_cache" "nm_playlists_cache" "public_playlists_cache" "qq-daily" "cache" \
              "llm_usage.json" "album_registry.json" "bind_registry.json"; do
         # shellcheck disable=SC2086
         for f in "${FNMUSIC_REPO_DIR}"/${p}; do

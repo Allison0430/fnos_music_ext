@@ -130,7 +130,15 @@ def _atomic_write(path: Path, state: dict) -> None:
 
 class DailyPlaylist:
     def __init__(self, root, fetch, clock=time.time):
-        self.root = Path(root) / "qq-daily"
+        base = Path(root)
+        legacy = base / "qq-daily"
+        self.root = base / "config" / "qq-daily"
+        if legacy.is_dir() and not self.root.exists():
+            try:
+                self.root.parent.mkdir(parents=True, exist_ok=True)
+                legacy.rename(self.root)
+            except OSError:
+                self.root = legacy
         self.fetch = fetch
         self.clock = clock
         self.locks = WeakValueDictionary()
@@ -147,6 +155,22 @@ class DailyPlaylist:
 
     def snapshot(self, scope: str, config: dict) -> dict:
         return self._read(self._path(scope, config)).get("snapshot", {})
+
+    def _log_attempt(self, run: dict, manual: bool) -> None:
+        reason = run["reason"]
+        entry = {
+            "started_at": datetime.fromtimestamp(run["checked_at"], SHANGHAI).isoformat(timespec="seconds"),
+            "attempt": run["fetches"],
+            "trigger": "manual" if manual else "automatic",
+            "automatic_attempt": None if manual else run["attempts"],
+            "result": "success" if reason == "ready" else "failure",
+            "reason": reason,
+        }
+        try:
+            with (self.root / "attempts.jsonl").open("a", encoding="utf-8") as log:
+                log.write(json.dumps(entry, separators=(",", ":")) + "\n")
+        except OSError as error:
+            logger.warning("QQ daily attempt log write failed: %s", type(error).__name__)
 
     def status(self, scope: str, config: dict) -> dict:
         state = self._read(self._path(scope, config))
@@ -183,31 +207,43 @@ class DailyPlaylist:
                                or run["attempts"] >= config["attempts"]
                                or now < run.get("automatic_at", 0) + INTERVAL):
                 return self.status(scope, config)
+            run["fetches"] = run.get("fetches", run["attempts"]) + 1
             if not manual:
                 run.update(attempts=run["attempts"] + 1, automatic_at=now)
             run.update(checked_at=now, reason="interrupted", observed_day=None)
             _atomic_write(path, state)
 
             try:
-                payload = await self.fetch(playlist_id(config["link"]))
-                timestamp = payload.get("updated_at")
-                observed = china_day(timestamp) if type(timestamp) is int and timestamp > 0 else None
-                rows = payload.get("tracks")
-                run["observed_day"] = observed
-                if observed != day or china_day(self.clock()) != day:
-                    run["reason"] = "source_date" if observed else "missing_date"
-                elif not isinstance(rows, list) or len(rows) != 30 or not all(
-                    isinstance(row, dict) and isinstance(row.get("id"), str)
-                    and re.fullmatch(r"lx:tx:[A-Za-z0-9]+", row["id"]) for row in rows
-                ) or len({row["id"] for row in rows}) != 30:
-                    run["reason"] = "incomplete"
-                else:
-                    state["snapshot"] = {"day": day, "updated_at": timestamp,
-                                         "cover": payload.get("cover") or "", "tracks": rows}
-                    run["reason"] = "ready"
-            except Exception as error:
-                # HTTP exceptions can contain remote URLs. Log the class only.
-                logger.warning("QQ daily fetch failed: %s", type(error).__name__)
-                run["reason"] = "network"
-            _atomic_write(path, state)
+                await self._fetch_snapshot(config, state, run)
+                try:
+                    _atomic_write(path, state)
+                except OSError:
+                    run["reason"] = "storage"
+                    raise
+            finally:
+                self._log_attempt(run, manual)
             return self.status(scope, config)
+
+    async def _fetch_snapshot(self, config: dict, state: dict, run: dict) -> None:
+        day = run["day"]
+        try:
+            payload = await self.fetch(playlist_id(config["link"]))
+            timestamp = payload.get("updated_at")
+            observed = china_day(timestamp) if type(timestamp) is int and timestamp > 0 else None
+            rows = payload.get("tracks")
+            run["observed_day"] = observed
+            if observed != day or china_day(self.clock()) != day:
+                run["reason"] = "source_date" if observed else "missing_date"
+            elif not isinstance(rows, list) or len(rows) != 30 or not all(
+                isinstance(row, dict) and isinstance(row.get("id"), str)
+                and re.fullmatch(r"lx:tx:[A-Za-z0-9]+", row["id"]) for row in rows
+            ) or len({row["id"] for row in rows}) != 30:
+                run["reason"] = "incomplete"
+            else:
+                state["snapshot"] = {"day": day, "updated_at": timestamp,
+                                     "cover": payload.get("cover") or "", "tracks": rows}
+                run["reason"] = "ready"
+        except Exception as error:
+            # HTTP exceptions can contain remote URLs. Log the class only.
+            logger.warning("QQ daily fetch failed: %s", type(error).__name__)
+            run["reason"] = "network"

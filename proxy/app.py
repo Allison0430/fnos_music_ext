@@ -13037,6 +13037,29 @@ async def track_lyrics(request: Request, subpath: str = ""):
     return empty_ok()
 
 
+async def _fill_playback_track_tags(request: Request, guid: str, data: dict) -> None:
+    """Fill display tags without changing the selected audio representation."""
+    if not any(_playlist_history_missing(data.get(key)) for key in ("title", "artist")):
+        return
+
+    def fill(snapshot: dict | None) -> None:
+        title, artist, album = _tag_fields(snapshot)
+        for key, value in (("title", title), ("artist", artist), ("album", album)):
+            if _playlist_history_missing(data.get(key)) and not _playlist_history_missing(value):
+                data[key] = value
+
+    fill(_online_meta_for_request(request, guid))
+    if not any(_playlist_history_missing(data.get(key)) for key in ("title", "artist")):
+        return
+
+    # Restored player queues can ask for metadata before the history list warms the LRU.
+    authed, user_guid, _ = await _probe_upstream_auth(request, get_upstream_client(request.app))
+    if authed and user_guid and user_guid != "shared":
+        items = await asyncio.to_thread(dailyrec.load_online_play_history, user_guid)
+        snapshot = next((item.get("track") for item in reversed(items) if item.get("guid") == guid), None)
+        fill(snapshot)
+
+
 @app.get("/music/api/v1/track/metadata")
 @app.get("/music/api/v1/track/metadata/{subpath:path}")
 @app.get("/music/api/v1/track/audio-info")
@@ -13105,7 +13128,8 @@ async def track_metadata(request: Request, subpath: str = ""):
         data = _selected_media_metadata(tag_info, selected)
     else:
         data = await _online_info(request, guid)
-    data = data or stub_online_info(guid)
+    data = dict(data) if data else stub_online_info(guid)
+    await _fill_playback_track_tags(request, guid, data)
     cached_lyric = read_lyric_cache(guid)
     if cached_lyric:
         data = {**data, "lyric": cached_lyric}
@@ -18120,7 +18144,7 @@ async def search_album(request: Request, subpath: str = ""):
 # Recover missing history metadata from exact track IDs in the same user's playlists.
 def _playlist_history_missing(value: Any) -> bool:
     return str(value or "").strip().casefold() in {
-        "", "未知曲目", "未知歌曲", "未知歌手", "未知艺术家", "未知专辑", "unknown",
+        "", "未知曲目", "未知歌曲", "未知音乐", "未知歌手", "未知艺术家", "未知专辑", "unknown",
         "unknown track", "unknown artist",
     }
 
@@ -18390,11 +18414,12 @@ async def play_history_list(request: Request):
         obj = build_favorite_track_obj(guid, info, created_at=int(it.get("playedAt") or time.time()), template=template)
         obj["isFavorite"] = guid in fav_set
         online_tracks.append(obj)
+    # Playback resolves client GUIDs back to online GUIDs before consulting this cache.
+    register_online_meta(online_tracks)
     online_tracks = disguise_client_json(online_tracks)
 
     seen = {str(x.get("guid")) for x in official if isinstance(x, dict)}
     merged_online = [t for t in online_tracks if t.get("guid") not in seen]
-    register_online_meta(merged_online)
     data["list"] = merged_online + official
     official_total = data.get("total")
     if not isinstance(official_total, int):

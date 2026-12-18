@@ -29,6 +29,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setitem(pa.CONF, "netease_enabled", True)
     monkeypatch.setitem(pa.CONF, "play_quality", "lossless")
     monkeypatch.setitem(pa.CONF, "cache_dir", str(tmp_path))
+    monkeypatch.setitem(pa.CONF, "online_track_label", "")
 
     async def no_local(*a):
         return None
@@ -185,3 +186,62 @@ async def test_netease_metadata_uses_selected_media_instead_of_catalog(monkeypat
     assert calls == ["123"]
     assert payload["format"] == payload["audioSpec"]["format"] == "mp3"
     assert "sampleRate" not in payload["audioSpec"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("account,expected_artist", [
+    ("owner", "周杰伦"), ("other", "未知歌手"), ("shared", "未知歌手"), ("", "未知歌手"),
+])
+async def test_cold_playback_metadata_recovers_only_current_users_missing_tags(
+    monkeypatch, tmp_path, account, expected_artist,
+):
+    guid = "online:lx:tx:format"
+    monkeypatch.setenv("FNMUSIC_PLAY_HISTORY_DIR", str(tmp_path / "history"))
+    pa.dailyrec.record_online_play("owner", guid, {
+        "title": "历史歌名", "artist": "周杰伦", "album": "历史专辑", "ext": "mp3",
+    })
+    pa.dailyrec.record_online_play("shared", guid, {"title": "共享历史", "artist": "共享歌手"})
+
+    async def auth(*_):
+        return bool(account), account, None
+
+    async def info(*_, **__):
+        return {"title": "来源提供的歌名", "artist": "未知歌手", "duration_s": 60}
+
+    async def media(*_, **__):
+        return {"ext": "flac", "file_size": 7654}
+
+    monkeypatch.setattr(pa, "_probe_upstream_auth", auth)
+    monkeypatch.setattr(pa, "get_upstream_client", lambda *_: None)
+    monkeypatch.setattr(pa, "_online_info", info)
+    monkeypatch.setattr(pa, "get_lx_client", lambda *_: None)
+    monkeypatch.setattr(pa, "resolve_lx_url_shared", media)
+    payload = json.loads((await pa.track_metadata(request(guid))).body)["data"]
+
+    for track in (payload, payload["track"]):
+        assert track["title"] == "来源提供的歌名"
+        assert track["artists"][0]["name"] == expected_artist
+        assert track["audioSpec"]["format"] == "flac"
+        assert track["audioSpec"]["size"] == 7654
+
+
+@pytest.mark.anyio
+async def test_playback_metadata_replaces_source_placeholders_with_registered_tags(monkeypatch):
+    guid = "online:lx:tx:format"
+    pa.register_online_meta_one(guid, "还在流浪", "周杰伦", "最伟大的作品")
+
+    async def info(*_, **__):
+        return {"title": "未知曲目", "artist": "未知歌手", "duration_s": 266}
+
+    async def media(*_, **__):
+        return {"ext": "flac"}
+
+    monkeypatch.setattr(pa, "_online_info", info)
+    monkeypatch.setattr(pa, "get_lx_client", lambda *_: None)
+    monkeypatch.setattr(pa, "resolve_lx_url_shared", media)
+    monkeypatch.setattr(pa, "get_upstream_client", lambda *_: pytest.fail("complete cache avoids history lookup"))
+    payload = json.loads((await pa.track_metadata(request(guid))).body)["data"]
+    for track in (payload, payload["track"]):
+        assert track["title"] == "还在流浪"
+        assert track["artists"][0]["name"] == "周杰伦"
+        assert track["audioSpec"]["format"] == "flac"

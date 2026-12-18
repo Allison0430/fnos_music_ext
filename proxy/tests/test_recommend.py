@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from proxy import recommend as dailyrec
 from proxy.app import CONF, _DAILY_TASKS, _SEARCH_CACHE, app, _conf_log_value, fake_official_guid
-from proxy.app import resolve_real_guid, save_online_favorites, save_playlist_tracks
+from proxy.app import _online_meta_get, resolve_real_guid, save_online_favorites, save_playlist_tracks
 
 
 @pytest.fixture(autouse=True)
@@ -347,6 +347,8 @@ def test_play_history_merges_online(tmp_path, monkeypatch):
         assert fake_official_guid("online:migu:99") in guids
         assert "local-track-1" in guids
         assert body["data"]["total"] == 2
+        meta = _online_meta_get("online:migu:99")
+        assert (meta["title"], meta["artist"]) == ("在线歌", "歌手")
 
 
 def test_play_history_recovers_exact_same_user_playlist_metadata(tmp_path, monkeypatch):

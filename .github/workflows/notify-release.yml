@@ -14,13 +14,28 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
-        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'repository_dispatch') &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'repository_dispatch' ||
+         github.event.workflow_run.event == 'workflow_dispatch') &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.path == '.github/workflows/ci.yml'))
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      actions: read
     steps:
+      - name: Check whether manual CI published the FPK
+        id: release
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          CI_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          published=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$CI_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq 'any(.jobs[]; .name == "publish-fpk" and .conclusion == "success")')
+          printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
       - name: Send signed release check
+        if: steps.release.outcome == 'skipped' || steps.release.outputs.published == 'true'
         env:
           NOTIFY_CONFIG: ${{ secrets.FNMUSIC_NOTIFY_V2 }}
         shell: python

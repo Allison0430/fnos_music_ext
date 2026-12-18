@@ -5,6 +5,11 @@ on:
     branches: [main, dev, test, 'feature/**', "3.0.0", v2.9.0]
     paths-ignore: ['**/*.md', 'docs/**', 'preview_image/**', '.gitignore', '.github/**', 'fnpack.json']
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Publish this exact VERSION from main (leave empty to build only)'
+        required: false
+        type: string
   repository_dispatch:
     types: [music-upstream-tested]
   pull_request:
@@ -443,9 +448,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and check FPK
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           base=$(cut -d- -f1 VERSION)
           version="$base-$((1 + GITHUB_RUN_NUMBER))"
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
+            test "$RELEASE_VERSION" = "$(cat VERSION)"
+            version="$RELEASE_VERSION"
+          fi
           echo "$version" > VERSION
           jq --arg v "$version" '.extension_version = $v' FNMUSIC_COMPAT.json > compat.tmp
           mv compat.tmp FNMUSIC_COMPAT.json
@@ -467,7 +480,7 @@ jobs:
 
   publish-fpk:
     needs: build-release
-    if: (github.event_name == 'push' || (github.event_name == 'repository_dispatch' && github.repository == 'Asnnn-dev/fnos_music_ext' && github.actor == 'github-actions[bot]' && github.event.client_payload.sha == github.sha)) && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_version != '') || (github.event_name == 'repository_dispatch' && github.repository == 'Asnnn-dev/fnos_music_ext' && github.actor == 'github-actions[bot]' && github.event.client_payload.sha == github.sha)) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -482,11 +495,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           fi
           version=$(cat version)
           current=$(jq -r '.apps["fnmusic-ext"].releases | keys[0]' fnpack.json)
+          if [[ "$current" == "$version" ]]; then
+            echo "Version is already indexed: $version"
+            exit 0
+          fi
           if [[ $(printf '%s\n' "$current" "$version" | sort -V | tail -1) != "$version" ]]; then
             echo "A newer version is already indexed: $current"
             exit 0

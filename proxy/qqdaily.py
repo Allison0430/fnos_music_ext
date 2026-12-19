@@ -166,6 +166,10 @@ class DailyPlaylist:
             "result": "success" if reason == "ready" else "failure",
             "reason": reason,
         }
+        diagnostics = run.get("diagnostics")
+        if diagnostics is not None:
+            entry["diagnostics"] = diagnostics
+            entry["observed_day"] = run.get("observed_day")
         try:
             with (self.root / "attempts.jsonl").open("a", encoding="utf-8") as log:
                 log.write(json.dumps(entry, separators=(",", ":")) + "\n")
@@ -211,6 +215,7 @@ class DailyPlaylist:
             if not manual:
                 run.update(attempts=run["attempts"] + 1, automatic_at=now)
             run.update(checked_at=now, reason="interrupted", observed_day=None)
+            run.pop("diagnostics", None)
             _atomic_write(path, state)
 
             try:
@@ -228,6 +233,12 @@ class DailyPlaylist:
         day = run["day"]
         try:
             payload = await self.fetch(playlist_id(config["link"]))
+            diagnostics = payload.get("diagnostics")
+            if isinstance(diagnostics, dict):
+                run["diagnostics"] = diagnostics
+            if payload.get("fetch_error"):
+                run["reason"] = "network"
+                return
             timestamp = payload.get("updated_at")
             observed = china_day(timestamp) if type(timestamp) is int and timestamp > 0 else None
             rows = payload.get("tracks")

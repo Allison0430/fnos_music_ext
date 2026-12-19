@@ -2538,8 +2538,7 @@ def _public_source(source: str) -> str:
     return src
 
 
-async def _qq_daily_source_info(playlist_id: str, mids: list[str]) -> dict:
-    """Pinned LX builds omit dirinfo.mtime. Accept it only for the same ordered QQ batch."""
+async def _qq_daily_source_batch(playlist_id: str) -> tuple[dict, list[str], dict]:
     response = await get_http(app).post(
         "https://u.y.qq.com/cgi-bin/musicu.fcg",
         headers={"Origin": "https://y.qq.com", "Referer": "https://y.qq.com/"},
@@ -2558,49 +2557,130 @@ async def _qq_daily_source_info(playlist_id: str, mids: list[str]) -> dict:
     payload = response.json()
     request = payload.get("req_1") or {}
     if payload.get("code") != 0 or request.get("code") != 0:
-        return {}
+        return {}, [], {
+            "status": "api_error",
+            "response_code": _qq_daily_number(payload.get("code")),
+            "request_code": _qq_daily_number(request.get("code")),
+        }
     data = request.get("data") or {}
     songs = data.get("songlist") or []
-    if (str(data.get("total_song_num")) != "30"
-            or [str(song.get("mid") or "") for song in songs] != mids):
-        return {}
-    return data.get("dirinfo") or {}
+    mids = [str(song.get("mid") or "") if isinstance(song, dict) else "" for song in songs]
+    return data.get("dirinfo") or {}, mids, {
+        "status": "ok",
+        "reported_total": _qq_daily_number(data.get("total_song_num")),
+    }
 
 
-@app.get("/api/v1/qq-daily/{playlist_id}")
-async def qq_daily_tracks(playlist_id: str):
-    if not re.fullmatch(r"[0-9]{1,20}", playlist_id):
-        raise HTTPException(400, "invalid QQ playlist ID")
+def _qq_daily_number(value):
+    # Log integer fields and numeric strings without retaining arbitrary source text.
+    if type(value) is int or (type(value) is str and re.fullmatch(r"-?[0-9]{1,20}", value)):
+        return value
+    return None
+
+
+async def _qq_daily_lx_batch(playlist_id: str) -> tuple[dict, list[str], list[dict], dict]:
     data = await LXSERVER.get_song_list_detail("tx", playlist_id)
     info = data.get("info") or {}
     tracks = []
     rows = list(data["list"])
+    status = "incomplete" if data.get("incomplete") else "ok"
+    pagination = {}
     if str(data.get("total")) == "30" and 0 < len(rows) < 30 and not data.get("incomplete"):
         for page in range(2, 31):
             next_page = await LXSERVER.get_song_list_detail("tx", playlist_id, page=page)
             next_info = next_page.get("info") or {}
-            if (next_page.get("incomplete") or not next_page["list"]
-                    or next_info.get("mtime") != info.get("mtime")):
+            if next_page.get("incomplete") or not next_page["list"]:
+                status = "incomplete_page"
+                break
+            if next_info.get("mtime") != info.get("mtime"):
+                status = "page_mtime_mismatch"
+                pagination = {"page": page, "page_updated_at": _qq_daily_number(next_info.get("mtime"))}
                 break
             rows.extend(next_page["list"])
             if len(rows) >= 30:
                 break
+    mids = [extract_track_identifier(row, "tx") if isinstance(row, dict) else "" for row in rows]
     if len(rows) == 30 and not data.get("incomplete") and str(data.get("total") or 30) == "30":
-        for row in rows:
-            identifier = extract_track_identifier(row, "tx") if isinstance(row, dict) else ""
+        for row, identifier in zip(rows, mids):
             if not identifier:
+                status = "missing_track_id"
                 break
             source = {**row, "source": "tx"}
             item = map_lxserver_song(source)
             LXSERVER.cache_song_info(item["id"], source)
             _cache_put(item)
             tracks.append(item)
-    if len(tracks) == 30 and not info.get("mtime"):
-        mids = [track["id"].removeprefix("lx:tx:") for track in tracks]
-        source_info = await _qq_daily_source_info(playlist_id, mids)
-        info = {**info, "mtime": source_info.get("mtime"),
-                "img": source_info.get("picurl") or info.get("img")}
-    return {"updated_at": info.get("mtime"), "cover": info.get("img") or "", "tracks": tracks}
+    if status == "ok" and len(tracks) != 30:
+        status = "track_count"
+    return info, mids, tracks, {
+        "status": status,
+        "reported_total": _qq_daily_number(data.get("total")),
+        **pagination,
+    }
+
+
+@app.get("/api/v1/qq-daily/{playlist_id}")
+async def qq_daily_tracks(playlist_id: str):
+    if not re.fullmatch(r"[0-9]{1,20}", playlist_id):
+        raise HTTPException(400, "invalid QQ playlist ID")
+    lx, qq = await asyncio.gather(
+        _qq_daily_lx_batch(playlist_id), _qq_daily_source_batch(playlist_id),
+        return_exceptions=True,
+    )
+    for outcome in (lx, qq):
+        if isinstance(outcome, asyncio.CancelledError):
+            raise outcome
+    lx_error = isinstance(lx, Exception)
+    qq_error = isinstance(qq, Exception)
+    if lx_error:
+        lx = {}, [], [], {"status": "request_failed", "error": type(lx).__name__}
+    if qq_error:
+        qq = {}, [], {"status": "request_failed", "error": type(qq).__name__}
+    info, lx_mids, tracks, lx_details = lx
+    source_info, qq_mids, qq_details = qq
+    lx_time, qq_time = info.get("mtime"), source_info.get("mtime")
+    for details, mids, stamp in ((lx_details, lx_mids, lx_time), (qq_details, qq_mids, qq_time)):
+        details.update(
+            updated_at=_qq_daily_number(stamp), updated_at_type=type(stamp).__name__,
+            track_count=len(mids) if details["status"] not in ("request_failed", "api_error") else None,
+        )
+    comparable = bool(lx_mids and qq_mids and all(lx_mids) and all(qq_mids))
+    order_matches = lx_mids == qq_mids if comparable else None
+    same_tracks = sorted(lx_mids) == sorted(qq_mids) if comparable else None
+    failed_check = None
+    date_source = "lx" if lx_time else None
+    fetch_error = lx_error
+    if lx_details["status"] != "ok":
+        failed_check = "lx_" + lx_details["status"]
+    elif not lx_time:
+        if qq_details["status"] != "ok":
+            failed_check = "qq_" + qq_details["status"]
+            fetch_error = qq_error
+        elif str(qq_details["reported_total"]) != "30" or len(qq_mids) != 30:
+            failed_check = "qq_track_count"
+        elif not comparable:
+            failed_check = "qq_missing_track_id"
+        elif not same_tracks:
+            failed_check = "different_tracks"
+        elif not order_matches:
+            failed_check = "different_order"
+        else:
+            # Take QQ's timestamp only when it describes the exact ordered LX batch.
+            info = {**info, "mtime": qq_time, "img": source_info.get("picurl") or info.get("img")}
+            date_source = "qq"
+    timestamp = info.get("mtime")
+    if failed_check is None and (type(timestamp) is not int or timestamp <= 0):
+        failed_check = (date_source or "qq") + ("_missing_mtime" if not timestamp else "_invalid_mtime")
+    return {
+        "updated_at": timestamp,
+        "cover": info.get("img") or "",
+        "tracks": tracks,
+        "fetch_error": fetch_error,
+        "diagnostics": {
+            "lx": lx_details, "qq": qq_details, "same_tracks": same_tracks,
+            "order_matches": order_matches, "date_source": date_source, "failed_check": failed_check,
+        },
+    }
 
 
 @app.get("/api/v1/public-playlists/capabilities")

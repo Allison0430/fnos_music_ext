@@ -98,6 +98,25 @@ def test_attempt_log_continues_from_legacy_counter_and_omits_exception_details(t
     }
 
 
+def test_attempt_log_preserves_source_diagnostics_when_dates_do_not_match(tmp_path):
+    now = datetime(2026, 12, 19, tzinfo=qqdaily.SHANGHAI).timestamp()
+    config = {"link": "https://y.qq.com/n/ryqq/playlist/123", "attempts": 5}
+    diagnostics = {
+        "lx": {"updated_at": None, "track_count": 30},
+        "qq": {"updated_at": int(now), "track_count": 30},
+        "same_tracks": True,
+        "order_matches": False,
+        "failed_check": "different_order",
+    }
+    fetch = AsyncMock(return_value={"updated_at": None, "tracks": rows(), "diagnostics": diagnostics})
+    service = qqdaily.DailyPlaylist(tmp_path, fetch, lambda: now)
+
+    assert asyncio.run(service.refresh("all", config))["reason"] == "missing_date"
+    log = json.loads((service.root / "attempts.jsonl").read_text())
+    assert log["reason"] == "missing_date"
+    assert log["diagnostics"] == diagnostics
+
+
 @pytest.mark.parametrize("sync_all", [False, True])
 def test_virtual_playlist_global_scope_keeps_qq_track_order(tmp_path, monkeypatch, sync_all):
     now = datetime(2026, 12, 17, tzinfo=qqdaily.SHANGHAI).timestamp()
